@@ -102,18 +102,21 @@ void motor_speed_feedback_process(void)
   int8_t logical_direction;
 
   /* 反馈源正在原子更新时保留上一结果，下一次速度环周期重新读取。 */
-  if (!motor_rotor_feedback_read(&rotor_feedback)) return;
+  if (!motor_rotor_feedback_speed_read(&rotor_feedback)) return;
 
   if ((!rotor_feedback.valid) || (!rotor_feedback.speed_valid) ||
       (motor_timebase_cycles_to_us(motor_timebase_cycles_elapsed(
         rotor_feedback.timestamp_cycles)) >
        (MOTOR_SPEED_FEEDBACK_TIMEOUT_MS * 1000U)))
   {
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
     motor_speed_feedback.raw_speed_millirpm = 0;
     motor_speed_feedback.filtered_speed_millirpm = 0;
     motor_speed_feedback.electrical_frequency_millihz = 0U;
     motor_speed_feedback.direction = 0;
     motor_speed_feedback.valid = false;
+    __set_PRIMASK(primask);
     /* 反馈失效按0 rpm继续平均，与控制侧"无效即0"保持一致。 */
     return;
   }
@@ -126,6 +129,8 @@ void motor_speed_feedback_process(void)
   logical_direction = (int8_t)(
     rotor_feedback.direction * motor_direction_sign_get(direction_inverted));
 
+  const uint32_t primask = __get_PRIMASK();
+  __disable_irq();
   if ((!motor_speed_feedback.valid) ||
       (motor_speed_feedback.direction != logical_direction))
   {
@@ -150,6 +155,7 @@ void motor_speed_feedback_process(void)
       rotor_feedback.update_count;
   }
   motor_speed_feedback.valid = true;
+  __set_PRIMASK(primask);
 }
 
 void motor_speed_feedback_display_process_1khz(void)

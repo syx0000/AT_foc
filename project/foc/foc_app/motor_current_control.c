@@ -21,6 +21,10 @@
 #include "motor_slow_sensor.h"
 #include "motor_voltage_limit.h"
 
+#if MOTOR_BUS_OVERVOLTAGE_0P1V > 655U
+#error "Bus voltage must fit the 32-bit Q15 voltage conversion"
+#endif
+
 static volatile motor_current_control_status_t motor_current_control_status;
 static volatile motor_current_control_command_t motor_current_control_command;
 static motor_current_control_config_t motor_current_control_config;
@@ -29,7 +33,7 @@ static uint32_t motor_current_control_bus_mv;
 static int32_t motor_current_control_voltage_limit_mv;
 static uint32_t motor_current_control_sample_settle_cycles;
 static uint32_t motor_current_control_hall_invalid_cycles;
-static uint8_t motor_current_control_voltage_block;
+static volatile uint8_t motor_current_control_voltage_block;
 static int32_t motor_current_control_start_direct_mv;
 static int32_t motor_current_control_start_quadrature_mv;
 
@@ -38,6 +42,17 @@ typedef struct
   int32_t direct_mv;
   int32_t quadrature_mv;
 } motor_current_control_voltage_t;
+
+typedef struct
+{
+  motor_current_control_command_t reference;
+  int64_t resistive_d_mv;
+  int64_t resistive_q_mv;
+  int64_t d_flux_uwb;
+  int64_t q_flux_uwb;
+} motor_current_control_reference_t;
+
+static motor_current_control_reference_t motor_current_control_reference;
 
 static struct
 {
@@ -57,25 +72,16 @@ static int32_t motor_current_control_bus_voltage_limit(uint32_t bus_mv)
 
 static void motor_current_control_bus_voltage_update(void)
 {
-  motor_slow_sensor_state_t sensor;
-  uint32_t bus_mv;
-  int32_t voltage_limit_mv;
-
-  if ((!motor_slow_sensor_state_read(&sensor)) ||
-      (sensor.bus_voltage_0p1v < MOTOR_BUS_UNDERVOLTAGE_0P1V) ||
-      (sensor.bus_voltage_0p1v > MOTOR_BUS_OVERVOLTAGE_0P1V))
+  const uint16_t bus_0p1v = motor_slow_sensor_bus_voltage_0p1v_get();
+  if (bus_0p1v < MOTOR_BUS_UNDERVOLTAGE_0P1V ||
+      bus_0p1v > MOTOR_BUS_OVERVOLTAGE_0P1V)
   {
     return;
   }
-  bus_mv = (uint32_t)sensor.bus_voltage_0p1v * 100U;
-  voltage_limit_mv = motor_current_control_bus_voltage_limit(bus_mv);
-  if ((bus_mv == motor_current_control_bus_mv) &&
-      (voltage_limit_mv == motor_current_control_voltage_limit_mv))
-  {
-    return;
-  }
+  const uint32_t bus_mv = (uint32_t)bus_0p1v * 100U;
+  if (bus_mv == motor_current_control_bus_mv) return;
   motor_current_control_bus_mv = bus_mv;
-  motor_current_control_voltage_limit_mv = voltage_limit_mv;
+  motor_current_control_voltage_limit_mv = motor_current_control_bus_voltage_limit(bus_mv);
 }
 
 int32_t motor_current_control_available_iq(int32_t direct_reference_ma)
@@ -109,23 +115,55 @@ static int32_t motor_current_control_saturate_i32(int64_t value)
   return (int32_t)value;
 }
 
+static int32_t motor_current_control_q15_to_ma(int16_t current_q15)
+{
+#if (MOTOR_CURRENT_Q15_BASE_MA % 256L == 0L) && (MOTOR_CURRENT_Q15_BASE_MA <= 16777215L)
+  /* Cancel a common factor before multiplying, preserving signed truncation. */
+  return (int32_t)current_q15 * (MOTOR_CURRENT_Q15_BASE_MA / 256L) / 128L;
+#else
+  return (int32_t)((int64_t)current_q15 * MOTOR_CURRENT_Q15_BASE_MA / 32768);
+#endif
+}
+
+static motor_current_control_reference_t motor_current_control_reference_prepare(
+  const motor_current_control_command_t *command)
+{
+  motor_current_control_reference_t prepared = {0};
+  prepared.reference = motor_current_control_reference_limit(command);
+  if (!motor_current_control_model.enabled) return prepared;
+
+  const int64_t id = prepared.reference.direct_reference_ma;
+  const int64_t iq = prepared.reference.quadrature_reference_ma;
+  if (id != 0)
+  {
+    prepared.resistive_d_mv = motor_current_control_model.resistance_mohm * id / 1000;
+    prepared.d_flux_uwb = motor_current_control_model.direct_inductance_uh * id / 1000;
+  }
+  if (iq != 0)
+  {
+    prepared.resistive_q_mv = motor_current_control_model.resistance_mohm * iq / 1000;
+    prepared.q_flux_uwb = motor_current_control_model.quadrature_inductance_uh * iq / 1000;
+  }
+  return prepared;
+}
+
 static motor_current_control_voltage_t motor_current_control_feedforward(
-  const motor_current_control_command_t *reference, int64_t omega_mrad_s)
+  const motor_current_control_reference_t *reference, int64_t omega_mrad_s)
 {
   motor_current_control_voltage_t ff = {0, 0};
   if (!motor_current_control_model.enabled) return ff;
-
-  const int64_t id = reference->direct_reference_ma;
-  const int64_t iq = reference->quadrature_reference_ma;
-  const int64_t d_flux_uwb = motor_current_control_model.direct_inductance_uh * id / 1000;
-  const int64_t q_flux_uwb = motor_current_control_model.quadrature_inductance_uh * iq / 1000;
   /* R in mOhm, I in mA, omega in mrad/s and flux in uWb yield mV. */
-  ff.direct_mv = motor_current_control_saturate_i32(
-    motor_current_control_model.resistance_mohm * id / 1000 -
-    omega_mrad_s * q_flux_uwb / 1000000);
-  ff.quadrature_mv = motor_current_control_saturate_i32(
-    motor_current_control_model.resistance_mohm * iq / 1000 +
-    omega_mrad_s * d_flux_uwb / 1000000);
+  int64_t direct_mv = reference->resistive_d_mv;
+  int64_t quadrature_mv = reference->resistive_q_mv;
+  if (omega_mrad_s != 0)
+  {
+    if (reference->q_flux_uwb != 0)
+      direct_mv -= omega_mrad_s * reference->q_flux_uwb / 1000000;
+    if (reference->d_flux_uwb != 0)
+      quadrature_mv += omega_mrad_s * reference->d_flux_uwb / 1000000;
+  }
+  ff.direct_mv = motor_current_control_saturate_i32(direct_mv);
+  ff.quadrature_mv = motor_current_control_saturate_i32(quadrature_mv);
   const int32_t ff_limit_mv = (motor_current_control_voltage_limit_mv *
     MOTOR_CURRENT_CONTROL_FEEDFORWARD_LIMIT_NUMERATOR /
     MOTOR_CURRENT_CONTROL_FEEDFORWARD_LIMIT_DENOMINATOR);
@@ -169,10 +207,12 @@ static motor_current_control_voltage_t motor_current_control_voltage_apply(
   if (bus_mv <= 0) return applied;
   bool clipped = motor_voltage_limit_apply(&direct_mv, &quadrature_mv,
     motor_current_control_voltage_limit_mv);
-  const int16_t direct_q15 = (int16_t)((int64_t)direct_mv * 32768 / bus_mv);
-  const int16_t quadrature_q15 = (int16_t)((int64_t)quadrature_mv * 32768 / bus_mv);
-  const motor_alpha_beta_q15_t voltage = motor_foc_inverse_park_q15(
-    direct_q15, quadrature_q15, angle_u16);
+  /* The vector limit bounds each axis below the validated bus voltage. */
+  const int16_t direct_q15 = (int16_t)(direct_mv * 32768 / bus_mv);
+  const int16_t quadrature_q15 = (int16_t)(quadrature_mv * 32768 / bus_mv);
+  const motor_sin_cos_q15_t angle = motor_foc_sin_cos_q15(angle_u16);
+  const motor_alpha_beta_q15_t voltage = motor_foc_inverse_park_with_trig_q15(
+    direct_q15, quadrature_q15, angle);
   const motor_svpwm_duty_q15_t duty = motor_foc_svpwm_q15(voltage);
   const motor_pwm_compare_t compare = {
     motor_current_control_compare(duty.phase_a, &clipped),
@@ -192,7 +232,7 @@ static motor_current_control_voltage_t motor_current_control_voltage_apply(
     (int16_t)((2 * a - b - c) * 32768 / (3 * (int32_t)MOTOR_PWM_PERIOD_COUNTS)),
     (int16_t)((b - c) * 18919 / (int32_t)MOTOR_PWM_PERIOD_COUNTS)
   };
-  const motor_direct_quadrature_q15_t actual_dq = motor_foc_park_q15(actual, angle_u16);
+  const motor_direct_quadrature_q15_t actual_dq = motor_foc_park_with_trig_q15(actual, angle);
   applied.direct_mv = (int32_t)actual_dq.direct_q15 * bus_mv / 32768;
   applied.quadrature_mv = (int32_t)actual_dq.quadrature_q15 * bus_mv / 32768;
   return applied;
@@ -232,11 +272,12 @@ static bool motor_current_control_prepare(
     rotor_feedback.source == MOTOR_ROTOR_FEEDBACK_SOURCE_ABSOLUTE_ENCODER &&
     commissioning.state != MOTOR_COMMISSIONING_RUNNING;
 
-  const motor_current_control_command_t reference = motor_current_control_reference_limit(command);
+  motor_current_control_reference = motor_current_control_reference_prepare(command);
   /* Use the published speed for the initial seed; the ISR uses same-cycle speed. */
   const int64_t seed_omega = rotor_feedback.speed_valid ?
     (int64_t)rotor_feedback.direction * rotor_feedback.electrical_frequency_millihz * 6283 / 1000 : 0;
-  const motor_current_control_voltage_t ff = motor_current_control_feedforward(&reference, seed_omega);
+  const motor_current_control_voltage_t ff =
+    motor_current_control_feedforward(&motor_current_control_reference, seed_omega);
   (void)motor_current_pi_axis_output_seed(&motor_current_control_d_pi, motor_current_control_saturate_i32((int64_t)direct_seed_mv - ff.direct_mv));
   (void)motor_current_pi_axis_output_seed(&motor_current_control_q_pi, motor_current_control_saturate_i32((int64_t)quadrature_seed_mv - ff.quadrature_mv));
   motor_current_control_voltage_block = 0U;
@@ -362,8 +403,18 @@ bool motor_current_control_command_set(
   {
     return false;
   }
+  if (command->direct_reference_ma == motor_current_control_command.direct_reference_ma &&
+      command->quadrature_reference_ma == motor_current_control_command.quadrature_reference_ma)
+    return true;
+  const motor_current_control_reference_t reference = motor_current_control_reference_prepare(command);
   primask = __get_PRIMASK();
   __disable_irq();
+  if (motor_current_control_status.state != MOTOR_CURRENT_CONTROL_RUNNING)
+  {
+    __set_PRIMASK(primask);
+    return false;
+  }
+  motor_current_control_reference = reference;
   motor_current_control_command = *command;
   motor_current_control_status.command = *command;
   if (primask == 0U) __enable_irq();
@@ -372,29 +423,46 @@ bool motor_current_control_command_set(
 
 void motor_current_control_stop(void)
 {
-  uint32_t primask;
+  const uint32_t primask = __get_PRIMASK();
   motor_current_control_command_t zero_command = {0, 0};
+  __disable_irq();
   motor_current_control_sample_settle_cycles = 0U;
   motor_current_control_hall_invalid_cycles = 0U;
   motor_pwm_port_output_disable();
-  primask = __get_PRIMASK();
-  __disable_irq();
   motor_current_control_command = zero_command;
   motor_current_control_status.command = zero_command;
   motor_current_control_status.state = MOTOR_CURRENT_CONTROL_STOPPED;
-  if (primask == 0U) __enable_irq();
+  __set_PRIMASK(primask);
 }
 
 uint8_t motor_current_control_voltage_block_take(void)
 {
+  const uint32_t primask = __get_PRIMASK();
+  __disable_irq();
   const uint8_t block = motor_current_control_voltage_block;
   motor_current_control_voltage_block = 0U;
+  __set_PRIMASK(primask);
   return block;
+}
+
+bool motor_current_control_is_running(void)
+{
+  return motor_current_control_status.state == MOTOR_CURRENT_CONTROL_RUNNING;
+}
+
+bool motor_current_control_direct_reference_read(int32_t *reference_ma)
+{
+  const uint32_t primask = __get_PRIMASK();
+  __disable_irq();
+  const bool running = motor_current_control_is_running();
+  *reference_ma = motor_current_control_command.direct_reference_ma;
+  __set_PRIMASK(primask);
+  return running;
 }
 
 void motor_current_control_fast_process(void)
 {
-  motor_current_sample_state_t current;
+  motor_current_sample_control_t current;
   motor_rotor_feedback_t rotor_feedback;
   motor_alpha_beta_q15_t alpha_beta;
   motor_direct_quadrature_q15_t dq;
@@ -405,7 +473,7 @@ void motor_current_control_fast_process(void)
   if (motor_current_control_status.state != MOTOR_CURRENT_CONTROL_RUNNING) return;
   if (motor_current_control_sample_settle_cycles != 0U)
   {
-    if ((!motor_rotor_feedback_read(&rotor_feedback)) ||
+    if ((!motor_rotor_feedback_current_read(&rotor_feedback)) ||
         (!rotor_feedback.valid))
     {
       motor_current_control_status.fault = MOTOR_CURRENT_CONTROL_FAULT_HALL;
@@ -420,9 +488,9 @@ void motor_current_control_fast_process(void)
       motor_rotor_feedback_foc_angle(&rotor_feedback, true), NULL);
     return;
   }
-  if (!motor_current_sample_state_read(&current))
+  if (!motor_current_sample_control_read(&current))
     motor_current_control_status.fault = MOTOR_CURRENT_CONTROL_FAULT_SAMPLE;
-  else if (!motor_rotor_feedback_read(&rotor_feedback))
+  else if (!motor_rotor_feedback_current_read(&rotor_feedback))
   {
     /* Hall快照正被边沿中断更新时跳过本周期，下一控制周期重新读取。 */
     return;
@@ -454,10 +522,10 @@ void motor_current_control_fast_process(void)
       alpha_beta = motor_foc_clarke_q15(current.phase_a_q15, current.phase_b_q15);
       sample_angle = motor_rotor_feedback_foc_angle(&rotor_feedback, false);
       dq = motor_foc_park_q15(alpha_beta, sample_angle);
-      direct_ma = (int32_t)(((int64_t)dq.direct_q15 * MOTOR_CURRENT_Q15_BASE_MA) / 32768);
-      quadrature_ma = (int32_t)(((int64_t)dq.quadrature_q15 * MOTOR_CURRENT_Q15_BASE_MA) / 32768);
+      direct_ma = motor_current_control_q15_to_ma(dq.direct_q15);
+      quadrature_ma = motor_current_control_q15_to_ma(dq.quadrature_q15);
       const motor_current_control_command_t command = motor_current_control_command;
-      const motor_current_control_command_t reference = motor_current_control_reference_limit(&command);
+      const motor_current_control_command_t reference = motor_current_control_reference.reference;
       direct_mv = motor_current_pi_axis_process(&motor_current_control_d_pi,
         reference.direct_reference_ma, direct_ma);
       quadrature_mv = motor_current_pi_axis_process(&motor_current_control_q_pi,
@@ -466,7 +534,8 @@ void motor_current_control_fast_process(void)
       motor_current_control_status.quadrature_p_mv = (int32_t)(((int64_t)(reference.quadrature_reference_ma - quadrature_ma) * motor_current_control_q_pi.proportional_gain_q15) >> 15);
       const int64_t omega = rotor_feedback.source == MOTOR_ROTOR_FEEDBACK_SOURCE_ABSOLUTE_ENCODER ?
         motor_rotor_feedback_foc_omega_mrad_s() : 0;
-      const motor_current_control_voltage_t ff = motor_current_control_feedforward(&reference, omega);
+      const motor_current_control_voltage_t ff =
+        motor_current_control_feedforward(&motor_current_control_reference, omega);
       const int64_t request_d = (int64_t)direct_mv + ff.direct_mv;
       const int64_t request_q = (int64_t)quadrature_mv + ff.quadrature_mv;
       direct_mv = motor_current_control_saturate_i32(request_d);

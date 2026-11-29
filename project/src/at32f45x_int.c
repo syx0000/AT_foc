@@ -248,6 +248,11 @@ void DebugMon_Handler(void)
 void PendSV_Handler(void)
 {
   /* add user code begin PendSV_IRQ 0 */
+#if (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_ENCODER)
+  motor_rotor_feedback_process_speed();
+  motor_speed_feedback_process();
+  motor_speed_control_process();
+#endif
 
   /* add user code end PendSV_IRQ 0 */
   /* add user code begin PendSV_IRQ 1 */
@@ -351,13 +356,16 @@ void ADC1_2_IRQHandler(void)
     if (++speed_divider == MOTOR_SPEED_ENCODER_DIVIDER)
     {
       speed_divider = 0U;
-      motor_rotor_feedback_process_speed();
-      motor_speed_feedback_process();
-      motor_speed_control_process();
+      SCB->ICSR = SCB_ICSR_PENDSVSET_Msk;
     }
 #endif
     motor_current_startup_fast_process();
-    motor_current_transform_fast_process();
+#if (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_ENCODER)
+    /* The running current controller computes its own dq sample.
+       Keep the separate transform available for open-loop handover. */
+    if (!motor_current_control_is_running())
+#endif
+      motor_current_transform_fast_process();
     motor_inductance_identification_fast_process();
     motor_current_control_fast_process();
 #if (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_ENCODER)

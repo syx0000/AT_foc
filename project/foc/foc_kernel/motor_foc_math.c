@@ -103,12 +103,10 @@ motor_sin_cos_q15_t motor_foc_sin_cos_q15(uint16_t electrical_angle_u16)
   return result;
 }
 
-motor_alpha_beta_q15_t motor_foc_inverse_park_q15(int16_t voltage_d_q15,
-                                                  int16_t voltage_q_q15,
-                                                  uint16_t electrical_angle_u16)
+motor_alpha_beta_q15_t motor_foc_inverse_park_with_trig_q15(
+  int16_t voltage_d_q15, int16_t voltage_q_q15, motor_sin_cos_q15_t angle)
 {
   motor_alpha_beta_q15_t result;
-  motor_sin_cos_q15_t angle = motor_foc_sin_cos_q15(electrical_angle_u16);
   int32_t alpha;
   int32_t beta;
 
@@ -121,24 +119,31 @@ motor_alpha_beta_q15_t motor_foc_inverse_park_q15(int16_t voltage_d_q15,
   return result;
 }
 
+motor_alpha_beta_q15_t motor_foc_inverse_park_q15(int16_t voltage_d_q15,
+                                                  int16_t voltage_q_q15,
+                                                  uint16_t electrical_angle_u16)
+{
+  return motor_foc_inverse_park_with_trig_q15(
+    voltage_d_q15, voltage_q_q15, motor_foc_sin_cos_q15(electrical_angle_u16));
+}
+
 motor_alpha_beta_q15_t motor_foc_clarke_q15(int16_t phase_a_q15,
                                              int16_t phase_b_q15)
 {
   motor_alpha_beta_q15_t result;
   int32_t beta_input = (int32_t)phase_a_q15 + (int32_t)phase_b_q15 * 2;
-  int32_t beta = (int32_t)(((int64_t)beta_input * MOTOR_Q15_ONE_BY_SQRT3) >> 15);
+  /* The sum of three signed 16-bit terms times 18919 fits in int32_t. */
+  int32_t beta = (beta_input * MOTOR_Q15_ONE_BY_SQRT3) >> 15;
 
   result.alpha_q15 = phase_a_q15;
   result.beta_q15 = motor_foc_q15_saturate(beta);
   return result;
 }
 
-motor_direct_quadrature_q15_t motor_foc_park_q15(
-  motor_alpha_beta_q15_t alpha_beta,
-  uint16_t electrical_angle_u16)
+motor_direct_quadrature_q15_t motor_foc_park_with_trig_q15(
+  motor_alpha_beta_q15_t alpha_beta, motor_sin_cos_q15_t angle)
 {
   motor_direct_quadrature_q15_t result;
-  motor_sin_cos_q15_t angle = motor_foc_sin_cos_q15(electrical_angle_u16);
   int32_t direct;
   int32_t quadrature;
 
@@ -149,6 +154,12 @@ motor_direct_quadrature_q15_t motor_foc_park_q15(
   result.direct_q15 = motor_foc_q15_saturate(direct);
   result.quadrature_q15 = motor_foc_q15_saturate(quadrature);
   return result;
+}
+
+motor_direct_quadrature_q15_t motor_foc_park_q15(
+  motor_alpha_beta_q15_t alpha_beta, uint16_t electrical_angle_u16)
+{
+  return motor_foc_park_with_trig_q15(alpha_beta, motor_foc_sin_cos_q15(electrical_angle_u16));
 }
 
 motor_svpwm_duty_q15_t motor_foc_svpwm_q15(motor_alpha_beta_q15_t voltage)

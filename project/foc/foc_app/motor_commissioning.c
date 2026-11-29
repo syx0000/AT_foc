@@ -1041,12 +1041,15 @@ void motor_commissioning_inertia_fast_process(void)
     return;
   }
 
+  /* During PWM settling the current controller still publishes the previous
+     run's dq values. Wait for a new sample before checking current limits. */
+  if (current.sample_count == commissioning_inertia_current_count) return;
+
   inertia_identification_sample_t sample = {0};
   const bool fresh_speed = motor_rotor_feedback_encoder_fast_speed_read(&sample.speed_mrpm);
   sample.id_ma = current.direct_feedback_ma;
   sample.iq_ma = current.quadrature_feedback_ma;
-  sample.valid = fresh_speed && current.sample_count != commissioning_inertia_current_count &&
-                 !current.voltage_limited;
+  sample.valid = fresh_speed && !current.voltage_limited;
   commissioning_inertia_current_count = current.sample_count;
   commissioning_inertia_last_tick_cycles = motor_timebase_cycles_get();
 
@@ -1096,6 +1099,8 @@ static bool commissioning_inertia_start(void)
     .cycles = 10U,
     .warmup_cycles = 2U,
     .iq_step_ma = 1000L,
+    .startup_iq_ma = 1200L,
+    .startup_assist_delay_samples = 300U * COMMISSIONING_INERTIA_SAMPLES_PER_MS,
     .speed_low_mrpm = 100000L,
     .speed_high_mrpm = 600000L,
     .speed_turn_mrpm = 700000L,

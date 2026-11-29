@@ -150,6 +150,7 @@ bool motor_parameter_direction_inverted_get(void);
  * @return 已校验的电机极对数，范围1..64。
  */
 uint8_t motor_parameter_pole_pairs_get(void);
+uint8_t motor_parameter_encoder_geometry_read(uint16_t *electrical_zero_u16);
 
 /**
  * @brief 读取尚未生效的候选电机参数。

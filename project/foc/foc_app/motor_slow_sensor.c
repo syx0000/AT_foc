@@ -137,3 +137,9 @@ bool motor_slow_sensor_state_read(motor_slow_sensor_state_t *state)
   *state = motor_slow_sensor_state;
   return state->sample_count != 0U;
 }
+
+uint16_t motor_slow_sensor_bus_voltage_0p1v_get(void)
+{
+  return motor_slow_sensor_state.sample_count != 0U ?
+    motor_slow_sensor_state.bus_voltage_0p1v : 0U;
+}

@@ -135,6 +135,8 @@ void motor_current_control_stop(void);
  * @details 完成Clarke/Park、双PI、联合限压、反Park及SVPWM；异常时紧急停机。
  */
 void motor_current_control_fast_process(void);
+bool motor_current_control_is_running(void);
+bool motor_current_control_direct_reference_read(int32_t *reference_ma);
 
 /**
  * @brief 原子读取控制状态。

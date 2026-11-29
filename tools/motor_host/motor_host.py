@@ -200,6 +200,7 @@ class MotorHost(QMainWindow):
         self.pending_mode_request: str | None = None
         self.mode_buttons: dict[str, QPushButton] = {}
         self.active_values: dict[str, str] = {}
+        self.active_reply_lines: list[str] | None = None
         self.silent_active = False
         self.silent_buffer = ""
         self.silent_timer = QTimer(self)
@@ -408,7 +409,9 @@ class MotorHost(QMainWindow):
         self.parameter_name.currentTextChanged.connect(
             self.on_parameter_name_changed)
         form.addRow("参数名", self.parameter_name)
-        form.addRow("数值", self.parameter_value)
+        self.parameter_active_value = QLabel("—")
+        form.addRow("活动值", self.parameter_active_value)
+        form.addRow("候选数值", self.parameter_value)
         set_button = QPushButton("设置候选参数")
         self.parameter_set_button = set_button
         set_button.clicked.connect(self.send_parameter)
@@ -463,6 +466,7 @@ class MotorHost(QMainWindow):
         self.connection_state.setText(f"已连接 {port}")
         self.append_console(f"[{datetime.now():%H:%M:%S}] 已连接 {port}\n")
         self.active_values.clear()
+        self.active_reply_lines = None
         self.reply_pending = ""
         self.apply_firmware_profile("unknown")
         self.send_command("version")
@@ -477,6 +481,7 @@ class MotorHost(QMainWindow):
         self.finish_silent_query()
         self.reply_pending = ""
         self.active_values.clear()
+        self.active_reply_lines = None
         self.apply_firmware_profile("unknown")
         self.debug_enabled = False
         self.debug_button.setText("打开调试")
@@ -509,6 +514,8 @@ class MotorHost(QMainWindow):
                 self.debug_enabled = "enabled=1" in line
             elif line == "OK debug 0" or line.startswith("OK capture armed"):
                 self.debug_enabled = False
+                if line == "OK debug 0" and self.tabs.currentIndex() == self.parameter_tab_index:
+                    self.request_active_parameters()
             self.debug_button.setText("关闭调试" if self.debug_enabled else "打开调试")
         self.append_console(text)
 
@@ -600,6 +607,7 @@ class MotorHost(QMainWindow):
             names = [*names, *EXTENDED_PARAMETERS]
         self.parameter_name.addItems(names)
         self.parameter_name.blockSignals(False)
+        self.parameter_value.clear()
         self.parameter_set_button.setText("停机修改（立即生效）" if demo else "设置候选参数")
         self.parameter_set_button.setEnabled(firmware != "unknown")
         self.parameter_note.setText(
@@ -621,6 +629,17 @@ class MotorHost(QMainWindow):
         while "\n" in self.reply_pending:
             line, self.reply_pending = self.reply_pending.split("\n", 1)
             line = line.strip()
+            if not self.silent_active:
+                if line == "OK params active":
+                    self.active_reply_lines = []
+                elif line.startswith(("OK ", "ERR ")):
+                    self.active_reply_lines = None
+                elif (self.active_reply_lines is not None and "=" in line
+                      and not line.startswith("@")):
+                    self.active_reply_lines.append(line)
+                    if "hall_angle=" in line:
+                        self.parse_active_parameters("\n".join(self.active_reply_lines))
+                        self.active_reply_lines = None
             if line.startswith("OK fw="):
                 fields = dict(token.split("=", 1) for token in line.split() if "=" in token)
                 sensor = fields.get("sensor")
@@ -725,6 +744,7 @@ class MotorHost(QMainWindow):
             self.request_active_parameters()
 
     def on_parameter_name_changed(self, _name: str) -> None:
+        self.parameter_value.clear()
         self.show_current_parameter_value()
         self.request_active_parameters()
 
@@ -736,8 +756,10 @@ class MotorHost(QMainWindow):
             hint += f"；范围 {low}..{high}"
         self.parameter_value.setToolTip(hint)
         self.parameter_name.setToolTip(hint)
-        if name in self.active_values:
-            self.parameter_value.setText(self.active_values[name])
+        value = self.active_values.get(name)
+        self.parameter_active_value.setText(value if value is not None else "—")
+        if value is not None and not self.parameter_value.isModified():
+            self.parameter_value.setText(value)
 
     def request_active_parameters(self) -> None:
         if (self.firmware_type == "unknown" or self.silent_active or self.debug_enabled or

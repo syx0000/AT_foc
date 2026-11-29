@@ -38,6 +38,11 @@ static bool inertia_config_valid(const inertia_identification_config_t *config)
         config->total_samples > config->timeout_samples &&
         config->total_samples / config->block_samples <= INERTIA_MAX_TOTAL_BLOCKS &&
         config->iq_step_ma > 0 && config->iq_step_ma < config->maximum_current_ma &&
+        (config->startup_iq_ma == 0 ||
+         (config->startup_iq_ma >= config->iq_step_ma &&
+          config->startup_iq_ma < config->maximum_current_ma &&
+          config->startup_assist_delay_samples > 0U &&
+          config->startup_assist_delay_samples < config->timeout_samples)) &&
         config->maximum_current_ma <= INERTIA_MAX_CURRENT_MA &&
         config->speed_low_mrpm > config->stop_speed_mrpm && config->stop_speed_mrpm > 0 &&
         config->speed_high_mrpm > config->speed_low_mrpm &&
@@ -79,6 +84,7 @@ bool inertia_identification_start(inertia_identification_t *ident, uint32_t flux
     ident->iq_sum = 0;
     ident->id_iq_sum = 0;
     ident->block_bad = false;
+    ident->startup_assist_active = false;
     ident->capture.status = INERTIA_IDENT_RUNNING;
     ident->capture.phase = INERTIA_IDENT_START_PHASE;
     ident->capture.flux_uwb = flux_uwb;
@@ -95,7 +101,9 @@ int32_t inertia_identification_target(const inertia_identification_t *ident)
     {
         return 0;
     }
-    return ident->capture.phase < 6U ? ident->config.iq_step_ma : -ident->config.iq_step_ma;
+    const int32_t step_ma = ident->startup_assist_active ?
+        ident->config.startup_iq_ma : ident->config.iq_step_ma;
+    return ident->capture.phase < 6U ? step_ma : -step_ma;
 }
 
 /** @brief 切阶段。@param ident ADC实例。@param phase 下一阶段。
@@ -105,6 +113,7 @@ static void inertia_phase_set(inertia_identification_t *ident, uint32_t phase)
 {
     ident->capture.phase = phase;
     ident->stage_samples = 0U;
+    ident->startup_assist_active = false;
 }
 
 /** @brief 取得当前驱动/滑行段。@param ident 实例。@return 合法段或NULL。
@@ -226,6 +235,12 @@ static void inertia_block_step(inertia_identification_t *ident, int32_t speed)
     }
     else
     {
+        if (phase % 6U == 0U && ident->config.startup_iq_ma != 0 &&
+            ident->stage_samples >= ident->config.startup_assist_delay_samples &&
+            speed >= -ident->config.stop_speed_mrpm && speed <= ident->config.stop_speed_mrpm)
+        {
+            ident->startup_assist_active = true;
+        }
         inertia_segment_add(ident, speed);
         inertia_motion_step(ident, phase < 6U ? speed : -speed);
     }

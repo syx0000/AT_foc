@@ -44,6 +44,8 @@ typedef struct
     uint32_t cycles;
     uint32_t warmup_cycles;
     int32_t iq_step_ma;
+    int32_t startup_iq_ma; /* Optional higher step while waiting for motion. */
+    uint32_t startup_assist_delay_samples;
     int32_t speed_low_mrpm; /**< 驱动/减速共享测量带下界，电机mrpm。 */
     int32_t speed_high_mrpm;
     int32_t speed_turn_mrpm; /**< 驱动继续至此才切Iq=0，留减速建立余量。 */
@@ -93,6 +95,7 @@ typedef struct
     int64_t iq_sum;
     int64_t id_iq_sum;
     bool block_bad;
+    bool startup_assist_active;
 } inertia_identification_t;
 
 typedef struct

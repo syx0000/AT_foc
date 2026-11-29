@@ -87,6 +87,9 @@ static int32_t motor_speed_control_pi_target_ma;
 static int8_t motor_speed_run_direction;
 static uint32_t motor_speed_reverse_zero_ticks;
 static bool motor_speed_startup_slew_active;
+#if (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_HALL)
+static bool motor_speed_hall_feedback_established;
+#endif
 static uint32_t motor_speed_startup_stable_ticks;
 static uint32_t motor_speed_slew_remainder;
 static bool motor_speed_control_config_set(  const motor_speed_control_config_t *config);
@@ -259,6 +262,9 @@ static bool motor_speed_control_start_locked(int32_t target_speed_millirpm,
 #endif
   motor_speed_control_status.acceleration_feedforward_ma = 0;
   motor_speed_startup_slew_active = true;
+#if (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_HALL)
+  motor_speed_hall_feedback_established = speed_feedback.valid;
+#endif
   motor_speed_startup_stable_ticks = 0U;
   motor_speed_slew_remainder = 0U;
   motor_speed_run_direction = speed_feedback.filtered_speed_millirpm != 0 ?
@@ -359,7 +365,6 @@ static int32_t motor_speed_control_iq_limit(int32_t direct_reference_ma, int32_t
 void motor_speed_control_process(void)
 {
   motor_speed_feedback_t speed_feedback;
-  motor_current_control_status_t current_status;
   motor_current_control_command_t current_command;
   int32_t ramped_speed_millirpm;
   int32_t quadrature_current_ma;
@@ -367,7 +372,6 @@ void motor_speed_control_process(void)
   int32_t ramp_target;
   uint32_t ramp_rate;
 #if (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_ENCODER)
-  const uint8_t voltage_block = motor_current_control_voltage_block_take();
   int64_t requested_iq_ma;
   int32_t feedforward_ma;
   bool iq_limited;
@@ -385,14 +389,20 @@ void motor_speed_control_process(void)
   }
 
   if (!motor_speed_feedback_read(&speed_feedback)) return;
-  if ((!motor_current_control_status_read(&current_status)) ||
-      (current_status.state != MOTOR_CURRENT_CONTROL_RUNNING))
+#if (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_ENCODER)
+  if (!motor_current_control_direct_reference_read(&current_command.direct_reference_ma))
+#else
+  if (!motor_current_control_is_running())
+#endif
   {
     motor_speed_control_fault_set(
       MOTOR_SPEED_CONTROL_FAULT_CURRENT_CONTROL);
     return;
   }
 
+#if (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_ENCODER)
+  const uint8_t voltage_block = motor_current_control_voltage_block_take();
+#endif
   if (!speed_feedback.valid)
   {
 #if (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_ENCODER)
@@ -402,10 +412,24 @@ void motor_speed_control_process(void)
     motor_speed_control_status.acceleration_feedforward_ma = 0;
     return;
 #else
+    if (motor_speed_hall_feedback_established &&
+        !motor_speed_feedback_standstill_confirmed())
+    {
+      /* A missing running sample is not a zero-speed measurement. */
+      motor_speed_reverse_zero_ticks = 0U;
+      motor_speed_startup_stable_ticks = 0U;
+      return;
+    }
     speed_feedback.filtered_speed_millirpm = 0;
     speed_feedback.raw_speed_millirpm = 0;
 #endif
   }
+#if (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_HALL)
+  else
+  {
+    motor_speed_hall_feedback_established = true;
+  }
+#endif
   if (motor_speed_control_abs(speed_feedback.filtered_speed_millirpm) >
       (int32_t)(MOTOR_SPEED_OVERSPEED_RPM * 1000U))
   {
@@ -415,7 +439,6 @@ void motor_speed_control_process(void)
 
 
 #if (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_ENCODER)
-  current_command.direct_reference_ma = current_status.command.direct_reference_ma;
   const int32_t total_limit = motor_speed_control_iq_limit(
     current_command.direct_reference_ma, motor_speed_controller.output_limit_ma);
 #else

@@ -386,7 +386,8 @@ static bool motor_control_speed_control_start_now(int32_t target_speed_rpm)
     if (!motor_rotor_feedback_read(&flying_rotor) ||
         !motor_parameter_active_read(&flying_parameter) ||
         !motor_slow_sensor_state_read(&flying_sensor)) return false;
-    if (flying_rotor.speed_valid)
+    /* A valid stationary encoder sample has no flying-start direction. */
+    if (flying_rotor.speed_valid && flying_rotor.electrical_frequency_millihz != 0U)
     {
       if (((uint64_t)flying_rotor.electrical_frequency_millihz * 60U) >
           ((uint64_t)MOTOR_SPEED_OVERSPEED_RPM * flying_parameter.pole_pairs * 1000U))

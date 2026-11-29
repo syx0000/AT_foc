@@ -45,5 +45,6 @@ bool motor_slow_sensor_process(void);
  * @return true表示至少处理过一个慢速ADC样本；否则返回false。
  */
 bool motor_slow_sensor_state_read(motor_slow_sensor_state_t *state);
+uint16_t motor_slow_sensor_bus_voltage_0p1v_get(void);
 
 #endif /* MOTOR_SLOW_SENSOR_H */

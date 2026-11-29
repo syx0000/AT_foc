@@ -106,6 +106,9 @@ void motor_trace_fast_sample(void)
     f.v[1]=(int32_t)(MOTOR_PWM_TIMER->c2dt*10000U/MOTOR_PWM_PERIOD_COUNTS);
     f.v[2]=(int32_t)(MOTOR_PWM_TIMER->c3dt*10000U/MOTOR_PWM_PERIOD_COUNTS);
     f.v[3]=phase.phase_a_ma; f.v[4]=phase.phase_b_ma; f.v[5]=phase.phase_c_ma;
+    /* Low 16 bits: sample. High 16 bits: calibrated zero offset. */
+    f.v[7]=(int32_t)(((uint32_t)phase.phase_a_offset_raw << 16) | phase.phase_a_raw);
+    f.v[8]=(int32_t)(((uint32_t)phase.phase_b_offset_raw << 16) | phase.phase_b_raw);
     if (motor_slow_sensor_state_read(&slow)) {f.v[6]=slow.bus_voltage_0p1v*100; flags|=16U;}
     f.v[9]=(int32_t)phase.sample_count;
   } else {
@@ -206,7 +209,7 @@ static void trace_status(void)
   else if (trace_id==20U)
     printf("TRACE fields=target_mrpm,ramp_mrpm,feedback_mrpm,iq_cmd_ma,iq_feedback_ma,p_ma,i_ma,pi_limited_ma,limit_ma,speed_update_count\r\n");
   else if (trace_id==30U)
-    printf("TRACE fields=duty_u_0p01pct,duty_v_0p01pct,duty_w_0p01pct,ia_ma,ib_ma,ic_reconstructed_ma,vbus_mv,reserved,reserved,current_sample_count\r\n");
+    printf("TRACE fields=duty_u_0p01pct,duty_v_0p01pct,duty_w_0p01pct,ia_ma,ib_ma,ic_reconstructed_ma,vbus_mv,adc_a_offset_hi_raw_lo,adc_b_offset_hi_raw_lo,current_sample_count\r\n");
   else
     printf("TRACE fields=logical_iq_ma,logical_speed_mrpm,relative_position_mdeg,logical_iq_cmd_ma,ramp_mrpm,reserved,reserved,reserved,reserved,current_sample_count\r\n");
 }

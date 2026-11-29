@@ -73,6 +73,12 @@ int64_t motor_rotor_feedback_foc_omega_mrad_s(void);
  */
 bool motor_rotor_feedback_read(motor_rotor_feedback_t *feedback);
 
+/* Read the angle, source, validity and electrical frequency used by the current loop. */
+bool motor_rotor_feedback_current_read(motor_rotor_feedback_t *feedback);
+
+/* Read the published speed without requiring the current PWM angle sample. */
+bool motor_rotor_feedback_speed_read(motor_rotor_feedback_t *feedback);
+
 /* Select the Park sampling angle or the inverse-Park voltage-center angle. */
 uint16_t motor_rotor_feedback_foc_angle(const motor_rotor_feedback_t *feedback,
                                         bool voltage_apply);

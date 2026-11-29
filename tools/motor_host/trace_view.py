@@ -624,7 +624,7 @@ class TraceView(QWidget):
         for series, index, scale, x, y in self.series:
             data = []
             for t, f in slices[x]:
-                # Show the latest contiguous valid segment; never bridge invalid data.
+                # Skip invalid samples without discarding earlier valid points.
                 valid = True
                 if f.logid == 10:
                     valid = bool(f.flags & 1) and bool(f.flags & 256)
@@ -640,8 +640,6 @@ class TraceView(QWidget):
                     valid = bool(f.flags & 16)
                 if valid:
                     data.append(QPointF(t, f.values[index] * scale))
-                else:
-                    data.clear()
             series.replace(envelope_points(data))
             if series.isVisible() and data:
                 low = min(p.y() for p in data)

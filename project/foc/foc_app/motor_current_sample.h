@@ -15,6 +15,10 @@
 
 typedef struct
 {
+  uint16_t phase_a_raw;
+  uint16_t phase_b_raw;
+  uint16_t phase_a_offset_raw;
+  uint16_t phase_b_offset_raw;
   int32_t phase_a_ma;          /**< A相电流，单位mA。 */
   int32_t phase_b_ma;          /**< B相电流，单位mA。 */
   int32_t phase_c_ma;          /**< 根据Ia+Ib+Ic=0重构的C相电流，单位mA。 */
@@ -64,6 +68,15 @@ bool motor_current_sample_process(const motor_adc_fast_sample_t *sample,
  * @return true表示零偏已生效且至少处理过一次采样；否则返回false。
  */
 bool motor_current_sample_state_read(motor_current_sample_state_t *state);
+
+typedef struct
+{
+  int16_t phase_a_q15;
+  int16_t phase_b_q15;
+  bool overcurrent_fault;
+} motor_current_sample_control_t;
+
+bool motor_current_sample_control_read(motor_current_sample_control_t *sample);
 
 /**
  * @brief 在三相电流恢复安全且零偏有效时清除软件过流锁存。

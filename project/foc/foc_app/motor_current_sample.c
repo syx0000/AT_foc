@@ -108,41 +108,38 @@ static int32_t motor_current_sample_raw_to_ma(
   uint16_t adc_raw,
   uint16_t offset_raw)
 {
-  int32_t adc_delta = (int32_t)adc_raw - (int32_t)offset_raw;
-  int64_t current_ma;
-  int64_t denominator =
+  const int32_t adc_delta = (int32_t)adc_raw - (int32_t)offset_raw;
+#if MOTOR_ADC_REFERENCE_UV == 3300000UL && MOTOR_ADC_FULL_SCALE_COUNTS == 4095U && \
+    MOTOR_CURRENT_SHUNT_UOHM == 2500U && MOTOR_CURRENT_CSA_GAIN == 10U
+  /* The board scaling reduces exactly to 8800/273. */
+  const int32_t current_ma = adc_delta * 8800 / 273;
+#else
+  const int64_t denominator =
     (int64_t)MOTOR_ADC_FULL_SCALE_COUNTS *
     (int64_t)MOTOR_CURRENT_SHUNT_UOHM *
     (int64_t)MOTOR_CURRENT_CSA_GAIN;
 
-  current_ma = (int64_t)adc_delta *
+  const int64_t current_ma = (int64_t)adc_delta *
                (int64_t)MOTOR_ADC_REFERENCE_UV * 1000LL /
                denominator;
-
-#if MOTOR_CURRENT_ADC_POLARITY_POSITIVE == 0U
-  current_ma = -current_ma;
 #endif
 
+#if MOTOR_CURRENT_ADC_POLARITY_POSITIVE == 0U
+  return (int32_t)-current_ma;
+#else
   return (int32_t)current_ma;
+#endif
 }
 
 static int16_t motor_current_sample_ma_to_q15(int32_t current_ma)
 {
-  int64_t current_q15;
-
-  current_q15 = ((int64_t)current_ma * 32768LL) /
-                MOTOR_CURRENT_Q15_BASE_MA;
-
-  if (current_q15 > 32767LL)
-  {
-    current_q15 = 32767LL;
-  }
-  else if (current_q15 < -32768LL)
-  {
-    current_q15 = -32768LL;
-  }
-
-  return (int16_t)current_q15;
+  if (current_ma >= MOTOR_CURRENT_Q15_BASE_MA) return 32767;
+  if (current_ma <= -MOTOR_CURRENT_Q15_BASE_MA) return -32768;
+#if (MOTOR_CURRENT_Q15_BASE_MA % 1024L == 0L) && (MOTOR_CURRENT_Q15_BASE_MA <= 67108863L)
+  return (int16_t)(current_ma * 32 / (MOTOR_CURRENT_Q15_BASE_MA / 1024L));
+#else
+  return (int16_t)((int64_t)current_ma * 32768LL / MOTOR_CURRENT_Q15_BASE_MA);
+#endif
 }
 
 bool motor_current_sample_process(const motor_adc_fast_sample_t *sample,
@@ -154,18 +151,19 @@ bool motor_current_sample_process(const motor_adc_fast_sample_t *sample,
     return false;
   }
 
-  motor_current_state.phase_a_ma = motor_current_sample_raw_to_ma(
+  motor_current_state.phase_a_raw = sample->phase_a_raw;
+  motor_current_state.phase_b_raw = sample->phase_b_raw;
+  const int32_t phase_a_ma = motor_current_sample_raw_to_ma(
     sample->phase_a_raw, motor_current_phase_a_offset_raw);
-  motor_current_state.phase_b_ma = motor_current_sample_raw_to_ma(
+  const int32_t phase_b_ma = motor_current_sample_raw_to_ma(
     sample->phase_b_raw, motor_current_phase_b_offset_raw);
-  motor_current_state.phase_c_ma =
-    -(motor_current_state.phase_a_ma + motor_current_state.phase_b_ma);
-  motor_current_state.phase_a_q15 =
-    motor_current_sample_ma_to_q15(motor_current_state.phase_a_ma);
-  motor_current_state.phase_b_q15 =
-    motor_current_sample_ma_to_q15(motor_current_state.phase_b_ma);
-  motor_current_state.phase_c_q15 =
-    motor_current_sample_ma_to_q15(motor_current_state.phase_c_ma);
+  const int32_t phase_c_ma = -(phase_a_ma + phase_b_ma);
+  motor_current_state.phase_a_ma = phase_a_ma;
+  motor_current_state.phase_b_ma = phase_b_ma;
+  motor_current_state.phase_c_ma = phase_c_ma;
+  motor_current_state.phase_a_q15 = motor_current_sample_ma_to_q15(phase_a_ma);
+  motor_current_state.phase_b_q15 = motor_current_sample_ma_to_q15(phase_b_ma);
+  motor_current_state.phase_c_q15 = motor_current_sample_ma_to_q15(phase_c_ma);
   motor_current_state.sample_count++;
 
   /* EN_GATE is dropped after any fault, at which point the current-sense
@@ -216,6 +214,10 @@ bool motor_current_sample_state_read(motor_current_sample_state_t *state)
 
   primask = __get_PRIMASK();
   __disable_irq();
+  state->phase_a_raw = motor_current_state.phase_a_raw;
+  state->phase_b_raw = motor_current_state.phase_b_raw;
+  state->phase_a_offset_raw = motor_current_phase_a_offset_raw;
+  state->phase_b_offset_raw = motor_current_phase_b_offset_raw;
   state->phase_a_ma = motor_current_state.phase_a_ma;
   state->phase_b_ma = motor_current_state.phase_b_ma;
   state->phase_c_ma = motor_current_state.phase_c_ma;
@@ -234,6 +236,18 @@ bool motor_current_sample_state_read(motor_current_sample_state_t *state)
   __set_PRIMASK(primask);
 
   return motor_current_offsets_ready && (state->sample_count != 0U);
+}
+
+bool motor_current_sample_control_read(motor_current_sample_control_t *sample)
+{
+  const uint32_t primask = __get_PRIMASK();
+  __disable_irq();
+  sample->phase_a_q15 = motor_current_state.phase_a_q15;
+  sample->phase_b_q15 = motor_current_state.phase_b_q15;
+  sample->overcurrent_fault = motor_current_state.overcurrent_fault;
+  const bool valid = motor_current_offsets_ready && motor_current_state.sample_count != 0U;
+  __set_PRIMASK(primask);
+  return valid;
 }
 
 bool motor_current_sample_fault_clear(void)

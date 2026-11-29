@@ -2,7 +2,7 @@
 
 
 a = Analysis(
-    ['E:\\src\\AT_foc_hall\\tools\\motor_host\\motor_host.py'],
+    ['E:\\src\\AT_foc_hall_rs485\\tools\\motor_host\\motor_host.py'],
     pathex=[],
     binaries=[],
     datas=[],

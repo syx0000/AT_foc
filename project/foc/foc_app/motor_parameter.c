@@ -235,6 +235,16 @@ uint8_t motor_parameter_pole_pairs_get(void)
   return motor_parameter_active.pole_pairs;
 }
 
+uint8_t motor_parameter_encoder_geometry_read(uint16_t *electrical_zero_u16)
+{
+  const uint32_t primask = __get_PRIMASK();
+  __disable_irq();
+  const uint8_t pole_pairs = motor_parameter_active.pole_pairs;
+  *electrical_zero_u16 = motor_parameter_active.encoder_electrical_zero_u16;
+  __set_PRIMASK(primask);
+  return pole_pairs;
+}
+
 bool motor_parameter_candidate_read(motor_parameter_t *parameter)
 {
   if (parameter == NULL)

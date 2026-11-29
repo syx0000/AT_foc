@@ -36,11 +36,11 @@ static volatile struct {
   bool valid;
 } enc_speed;
 
-static volatile struct {
-  int64_t velocity_sum;
-  uint32_t samples;
-  uint32_t last_cycles;
-} enc_speed_window;
+/* The longest window must stay below half a turn at the speed limit. */
+#define ENC_SPEED_WINDOW_US 4000U
+#define ENC_SPEED_MAX_WINDOW_US 6000U
+#define ENC_SPEED_MAX_SAMPLE_AGE_US 1000U
+static enc_data_t enc_speed_origin;
 static uint16_t encoder_mechanical_zero_u16;
 static struct {
   uint32_t previous_position;
@@ -82,9 +82,7 @@ void motor_rotor_feedback_init(void)
   enc_fast_phase.velocity_valid = false;
   enc_fast_phase.sample_advance_u16 = 0U;
   enc_fast_phase.voltage_advance_u16 = 0U;
-  enc_speed_window.velocity_sum = 0;
-  enc_speed_window.samples = 0U;
-  enc_speed_window.last_cycles = 0U;
+  enc_speed_origin.valid = false;
   enc_speed.last_cycles     = 0U;
   enc_speed.speed_millirpm  = 0;
   enc_speed.elec_freq_millihz = 0U;
@@ -187,9 +185,6 @@ void motor_rotor_feedback_process_fast(void)
     const int32_t counts_per_second = delta * (int32_t)MOTOR_PWM_FREQUENCY_HZ;
     enc_fast_phase.mechanical_counts_per_second = counts_per_second;
     enc_fast_phase.velocity_valid = true;
-    enc_speed_window.velocity_sum += counts_per_second;
-    enc_speed_window.last_cycles = enc.timestamp_cycles;
-    enc_speed_window.samples++;
     const int64_t electrical_counts_per_second =
       (int64_t)counts_per_second * motor_parameter_pole_pairs_get();
     enc_fast_phase.electrical_counts_per_second = electrical_counts_per_second;
@@ -247,7 +242,8 @@ uint16_t motor_rotor_feedback_foc_angle(const motor_rotor_feedback_t *feedback,
   return feedback->electrical_angle_u16;
 }
 
-bool motor_rotor_feedback_read(motor_rotor_feedback_t *feedback)
+static bool motor_rotor_feedback_read_impl(motor_rotor_feedback_t *feedback,
+                                          bool current_only)
 {
   uint32_t primask;
 
@@ -265,11 +261,9 @@ bool motor_rotor_feedback_read(motor_rotor_feedback_t *feedback)
 #if (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_ENCODER)
   {
     enc_data_t enc;
-    motor_parameter_t parameter;
-
-    if (!motor_parameter_active_read(&parameter) || parameter.pole_pairs == 0U)
-      return false;
-    const uint8_t pole_pairs = parameter.pole_pairs;
+    uint16_t electrical_zero_u16;
+    const uint8_t pole_pairs = motor_parameter_encoder_geometry_read(&electrical_zero_u16);
+    if (pole_pairs == 0U) return false;
     (void)encoder_rs485_read_control(&enc);
     if (!enc.valid)
     {
@@ -279,10 +273,18 @@ bool motor_rotor_feedback_read(motor_rotor_feedback_t *feedback)
       return true;
     }
 
-    const uint16_t mech_u16 = encoder_abs_to_angle_q16(enc.abs_pos);
     const uint16_t elec_u16 = (uint16_t)(
       encoder_abs_to_electrical_angle_q16(enc.abs_pos, pole_pairs) -
-      parameter.encoder_electrical_zero_u16);
+      electrical_zero_u16);
+    if (current_only)
+    {
+      feedback->source = MOTOR_ROTOR_FEEDBACK_SOURCE_ABSOLUTE_ENCODER;
+      feedback->electrical_angle_u16 = elec_u16;
+      feedback->electrical_frequency_millihz = enc_speed.elec_freq_millihz;
+      feedback->valid = true;
+      return true;
+    }
+    const uint16_t mech_u16 = encoder_abs_to_angle_q16(enc.abs_pos);
 
     primask = __get_PRIMASK();
     __disable_irq();
@@ -312,6 +314,7 @@ bool motor_rotor_feedback_read(motor_rotor_feedback_t *feedback)
 
 #else /* MOTOR_POS_SENSOR_HALL */
   {
+    (void)current_only;
     motor_hall_angle_estimator_t estimator;
     motor_hall_sample_t hall;
     motor_parameter_t parameter;
@@ -392,39 +395,84 @@ bool motor_rotor_feedback_read(motor_rotor_feedback_t *feedback)
 #endif
 }
 
+bool motor_rotor_feedback_read(motor_rotor_feedback_t *feedback)
+{
+  return motor_rotor_feedback_read_impl(feedback, false);
+}
+
+bool motor_rotor_feedback_current_read(motor_rotor_feedback_t *feedback)
+{
+  return motor_rotor_feedback_read_impl(feedback, true);
+}
+
+bool motor_rotor_feedback_speed_read(motor_rotor_feedback_t *feedback)
+{
+#if (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_ENCODER)
+  if (feedback == NULL) return false;
+  const uint32_t primask = __get_PRIMASK();
+  __disable_irq();
+  if (!motor_rotor_feedback_override_enabled)
+  {
+    *feedback = (motor_rotor_feedback_t){
+      .source = MOTOR_ROTOR_FEEDBACK_SOURCE_ABSOLUTE_ENCODER
+    };
+    feedback->mechanical_speed_millirpm = enc_speed.speed_millirpm;
+    feedback->electrical_frequency_millihz = enc_speed.elec_freq_millihz;
+    feedback->timestamp_cycles = enc_speed.last_cycles;
+    feedback->update_count = enc_speed.update_count;
+    feedback->direction = enc_speed.direction;
+    feedback->speed_valid = enc_speed.valid &&
+      motor_timebase_cycles_to_us(motor_timebase_cycles_elapsed(enc_speed.last_cycles)) <=
+        ENC_SPEED_MAX_WINDOW_US;
+    feedback->valid = feedback->speed_valid;
+    __set_PRIMASK(primask);
+    return true;
+  }
+  __set_PRIMASK(primask);
+#endif
+  return motor_rotor_feedback_read(feedback);
+}
+
 void motor_rotor_feedback_process_speed(void)
 {
   uint32_t primask;
 
 #if (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_ENCODER)
-  /* Drain the fast-loop window atomically. Leave the conversions preemptible. */
-  primask = __get_PRIMASK();
-  __disable_irq();
-  const int64_t velocity_sum = enc_speed_window.velocity_sum;
-  const uint32_t samples = enc_speed_window.samples;
-  const uint32_t last_cycles = enc_speed_window.last_cycles;
-  enc_speed_window.velocity_sum = 0;
-  enc_speed_window.samples = 0U;
-  __set_PRIMASK(primask);
-
+  enc_data_t enc;
   const uint8_t pole_pairs = motor_parameter_pole_pairs_get();
-  if (samples == 0U || pole_pairs == 0U || motor_rotor_feedback_override_enabled)
+  if (pole_pairs == 0U || motor_rotor_feedback_override_enabled ||
+      !encoder_rs485_read(&enc) || !enc.valid ||
+      motor_timebase_cycles_to_us(motor_timebase_cycles_elapsed(enc.timestamp_cycles)) >
+        ENC_SPEED_MAX_SAMPLE_AGE_US)
   {
+    enc_speed_origin.valid = false;
     enc_speed.valid = false;
     return;
   }
+  const uint32_t elapsed_us = motor_timebase_cycles_to_us(
+    enc.timestamp_cycles - enc_speed_origin.timestamp_cycles);
+  if (!enc_speed_origin.valid || elapsed_us > ENC_SPEED_MAX_WINDOW_US)
+  {
+    enc_speed_origin = enc;
+    enc_speed.valid = false;
+    return;
+  }
+  if (elapsed_us < ENC_SPEED_WINDOW_US) return;
 
-  const int64_t denominator = (int64_t)ENC_SINGLE_MAX * samples;
-  const uint64_t magnitude = (uint64_t)(velocity_sum < 0 ? -velocity_sum : velocity_sum);
-  const uint64_t frequency = magnitude * 1000U * pole_pairs / (uint64_t)denominator;
-  const int64_t speed = velocity_sum * 60000 / denominator;
+  /* Include all travel between the two fresh frames even if updates were skipped. */
+  const int32_t delta = encoder_position_delta(enc.abs_pos, enc_speed_origin.abs_pos);
+  const int64_t denominator = (int64_t)ENC_SINGLE_MAX * elapsed_us;
+  const int64_t speed = (int64_t)delta * 60000000000LL / denominator;
+  const uint64_t magnitude = (uint64_t)(delta < 0 ? -delta : delta);
+  const uint64_t frequency = magnitude * 1000000000ULL * pole_pairs / (uint64_t)denominator;
+  enc_speed_origin = enc;
 
   primask = __get_PRIMASK();
   __disable_irq();
   enc_speed.elec_freq_millihz = frequency > UINT32_MAX ? UINT32_MAX : (uint32_t)frequency;
   enc_speed.speed_millirpm = (int32_t)speed;
-  enc_speed.direction = (velocity_sum > 0) - (velocity_sum < 0);
-  enc_speed.last_cycles = last_cycles;
+  enc_speed.direction = (delta > 0) - (delta < 0);
+  enc_speed.last_cycles = enc.timestamp_cycles;
   enc_speed.update_count++;
   enc_speed.valid = true;
   __set_PRIMASK(primask);

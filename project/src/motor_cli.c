@@ -318,6 +318,8 @@ static void motor_cli_commissioning_execute(motor_commissioning_task_t task)
 #define ENC_ALIGN_SCAN_MS          109U
 #define ENC_ALIGN_SCAN_POINTS      12U
 #define ENC_ALIGN_SCAN_ANGLE       49152U
+/* 帧龄按请求时刻计，叠加回复延迟和中断抢占，允许最多10个PWM周期。 */
+#define ENC_ALIGN_STALE_FRAMES     10U
 
 typedef enum
 {
@@ -386,7 +388,7 @@ static void enc_align_start(int32_t voltage_mv)
   }
   (void)encoder_rs485_read(&enc);
   if (!enc.valid || motor_timebase_cycles_elapsed(enc.timestamp_cycles) >
-      2U * system_core_clock / MOTOR_PWM_FREQUENCY_HZ)
+      ENC_ALIGN_STALE_FRAMES * system_core_clock / MOTOR_PWM_FREQUENCY_HZ)
   {
     printf("ERR encoder_align_requires_fresh_frame\r\n");
     return;
@@ -450,7 +452,7 @@ static void enc_align_poll(void)
   }
   (void)encoder_rs485_read(&enc);
   if (!enc.valid || motor_timebase_cycles_elapsed(enc.timestamp_cycles) >
-      2U * system_core_clock / MOTOR_PWM_FREQUENCY_HZ)
+      ENC_ALIGN_STALE_FRAMES * system_core_clock / MOTOR_PWM_FREQUENCY_HZ)
   {
     enc_align_abort("encoder_invalid");
     return;

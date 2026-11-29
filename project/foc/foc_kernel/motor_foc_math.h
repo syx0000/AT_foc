@@ -52,6 +52,9 @@ motor_sin_cos_q15_t motor_foc_sin_cos_q15(uint16_t electrical_angle_u16);
  * @return alpha-beta电压Q15标幺值。
  * @details 计算alpha=d*cos-q*sin，beta=d*sin+q*cos；中间结果使用32位有符号数。
  */
+/* Use the sine/cosine pair returned by motor_foc_sin_cos_q15(). */
+motor_alpha_beta_q15_t motor_foc_inverse_park_with_trig_q15(
+  int16_t voltage_d_q15, int16_t voltage_q_q15, motor_sin_cos_q15_t angle);
 motor_alpha_beta_q15_t motor_foc_inverse_park_q15(int16_t voltage_d_q15,
                                                   int16_t voltage_q_q15,
                                                   uint16_t electrical_angle_u16);
@@ -71,6 +74,9 @@ motor_alpha_beta_q15_t motor_foc_clarke_q15(int16_t phase_a_q15,
  * @param electrical_angle_u16 电角度，0..65535对应0..360度。
  * @return dq输出Q15，其中d=alpha*cos+beta*sin，q=-alpha*sin+beta*cos。
  */
+/* Use the sine/cosine pair returned by motor_foc_sin_cos_q15(). */
+motor_direct_quadrature_q15_t motor_foc_park_with_trig_q15(
+  motor_alpha_beta_q15_t alpha_beta, motor_sin_cos_q15_t angle);
 motor_direct_quadrature_q15_t motor_foc_park_q15(
   motor_alpha_beta_q15_t alpha_beta,
   uint16_t electrical_angle_u16);
