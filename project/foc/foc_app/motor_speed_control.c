@@ -500,24 +500,18 @@ void motor_speed_control_process(void)
     motor_direction_sign_get(motor_parameter_direction_inverted_get());
   const bool inhibit = (physical_error > 0 && (voltage_block & MOTOR_CURRENT_VOLTAGE_BLOCK_POSITIVE)) ||
                        (physical_error < 0 && (voltage_block & MOTOR_CURRENT_VOLTAGE_BLOCK_NEGATIVE));
-  /* The correction budget and final current limit are separate stages. */
-  const int32_t correction_limit = MOTOR_SPEED_PI_CORRECTION_LIMIT_MA;
   const int32_t raw_iq_ma = motor_speed_pi_step_raw(&motor_speed_controller,
     ramped_speed_millirpm, speed_feedback.filtered_speed_millirpm,
     MOTOR_SPEED_PROCESS_HZ / MOTOR_SPEED_LOOP_FREQUENCY_HZ, inhibit);
-  int32_t correction_ma = raw_iq_ma;
-  if (correction_ma > correction_limit) correction_ma = correction_limit;
-  if (correction_ma < -correction_limit) correction_ma = -correction_limit;
-
+  /* Share the available Iq between PI and feedforward, including opposing signs. */
   feedforward_ma = motor_speed_feedforward_step(ramped_speed_millirpm - previous_reference_mrpm);
-  const int64_t combined_ma = (int64_t)correction_ma + feedforward_ma;
   requested_iq_ma = (int64_t)raw_iq_ma + feedforward_ma;
-  if (combined_ma > total_limit)
+  if (requested_iq_ma > total_limit)
     motor_speed_control_pi_target_ma = total_limit;
-  else if (combined_ma < -total_limit)
+  else if (requested_iq_ma < -total_limit)
     motor_speed_control_pi_target_ma = -total_limit;
   else
-    motor_speed_control_pi_target_ma = (int32_t)combined_ma;
+    motor_speed_control_pi_target_ma = (int32_t)requested_iq_ma;
   iq_limited = requested_iq_ma != motor_speed_control_pi_target_ma;
 #else
   previous_integral_ma = motor_speed_controller.integral_ma;
@@ -584,7 +578,7 @@ void motor_speed_control_process(void)
   }
 
 #if (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_ENCODER)
-  /* Merge correction, current-circle, torque and slew residuals once. */
+  /* Track the final command after current and slew limits. */
   motor_speed_pi_back_calculate(&motor_speed_controller, requested_iq_ma, quadrature_current_ma,
     MOTOR_SPEED_PI_TRACKING_GAIN_Q15, MOTOR_SPEED_PI_TRACKING_DEADBAND_MA);
 #endif

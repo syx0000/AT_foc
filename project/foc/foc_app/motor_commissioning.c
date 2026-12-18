@@ -1011,7 +1011,7 @@ static bool commissioning_speed_pi_run(void)
 #if (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_ENCODER)
 #define COMMISSIONING_INERTIA_MAX_MS 60000U
 #define COMMISSIONING_INERTIA_SAMPLES_PER_MS (MOTOR_PWM_FREQUENCY_HZ / 1000U)
-#define COMMISSIONING_INERTIA_CURRENT_MAX_MA 2400L
+#define COMMISSIONING_INERTIA_CURRENT_MAX_MA 24000L
 #define COMMISSIONING_INERTIA_STOP_MRPM 30000L
 
 static inertia_identification_t commissioning_inertia;
@@ -1098,8 +1098,8 @@ static bool commissioning_inertia_start(void)
     .total_samples = COMMISSIONING_INERTIA_MAX_MS * COMMISSIONING_INERTIA_SAMPLES_PER_MS,
     .cycles = 10U,
     .warmup_cycles = 2U,
-    .iq_step_ma = 1000L,
-    .startup_iq_ma = 1200L,
+    .iq_step_ma = 10000L,
+    .startup_iq_ma = 10000L,
     .startup_assist_delay_samples = 300U * COMMISSIONING_INERTIA_SAMPLES_PER_MS,
     .speed_low_mrpm = 100000L,
     .speed_high_mrpm = 600000L,

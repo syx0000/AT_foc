@@ -40,7 +40,14 @@ static volatile struct {
 #define ENC_SPEED_WINDOW_US 4000U
 #define ENC_SPEED_MAX_WINDOW_US 6000U
 #define ENC_SPEED_MAX_SAMPLE_AGE_US 1000U
-static enc_data_t enc_speed_origin;
+/* Keep one extra interval for jitter in the request timestamps. */
+#define ENC_SPEED_HISTORY_SIZE (2U + (ENC_SPEED_WINDOW_US * (MOTOR_PWM_FREQUENCY_HZ / MOTOR_SPEED_ENCODER_DIVIDER)) / 1000000U)
+typedef struct {
+  uint32_t position;
+  uint32_t cycles;
+} enc_speed_point_t;
+static enc_speed_point_t enc_history[ENC_SPEED_HISTORY_SIZE];
+static uint32_t enc_oldest, enc_count;
 static uint16_t encoder_mechanical_zero_u16;
 static struct {
   uint32_t previous_position;
@@ -82,7 +89,7 @@ void motor_rotor_feedback_init(void)
   enc_fast_phase.velocity_valid = false;
   enc_fast_phase.sample_advance_u16 = 0U;
   enc_fast_phase.voltage_advance_u16 = 0U;
-  enc_speed_origin.valid = false;
+  enc_oldest = enc_count = 0U;
   enc_speed.last_cycles     = 0U;
   enc_speed.speed_millirpm  = 0;
   enc_speed.elec_freq_millihz = 0U;
@@ -445,27 +452,44 @@ void motor_rotor_feedback_process_speed(void)
       motor_timebase_cycles_to_us(motor_timebase_cycles_elapsed(enc.timestamp_cycles)) >
         ENC_SPEED_MAX_SAMPLE_AGE_US)
   {
-    enc_speed_origin.valid = false;
+    enc_count = 0U;
     enc_speed.valid = false;
     return;
   }
-  const uint32_t elapsed_us = motor_timebase_cycles_to_us(
-    enc.timestamp_cycles - enc_speed_origin.timestamp_cycles);
-  if (!enc_speed_origin.valid || elapsed_us > ENC_SPEED_MAX_WINDOW_US)
+  if (enc_count != 0U)
   {
-    enc_speed_origin = enc;
+    const uint32_t last = (enc_oldest + enc_count - 1U) % ENC_SPEED_HISTORY_SIZE;
+    const uint32_t gap = enc.timestamp_cycles - enc_history[last].cycles;
+    if (gap == 0U) return;
+    if (motor_timebase_cycles_to_us(gap) > ENC_SPEED_MAX_WINDOW_US)
+      enc_count = 0U;
+  }
+  /* Slide to the most recent sample at least 4 ms behind this frame. */
+  while (enc_count > 1U)
+  {
+    const uint32_t next = (enc_oldest + 1U) % ENC_SPEED_HISTORY_SIZE;
+    if (enc_count < ENC_SPEED_HISTORY_SIZE &&
+        motor_timebase_cycles_to_us(enc.timestamp_cycles - enc_history[next].cycles) <
+          ENC_SPEED_WINDOW_US) break;
+    enc_oldest = next;
+    enc_count--;
+  }
+  const uint32_t write_index = (enc_oldest + enc_count) % ENC_SPEED_HISTORY_SIZE;
+  enc_history[write_index].position = enc.abs_pos;
+  enc_history[write_index].cycles = enc.timestamp_cycles;
+  enc_count++;
+  const uint32_t elapsed_us = motor_timebase_cycles_to_us(
+    enc.timestamp_cycles - enc_history[enc_oldest].cycles);
+  if (elapsed_us < ENC_SPEED_WINDOW_US || elapsed_us > ENC_SPEED_MAX_WINDOW_US)
+  {
     enc_speed.valid = false;
     return;
   }
-  if (elapsed_us < ENC_SPEED_WINDOW_US) return;
-
-  /* Include all travel between the two fresh frames even if updates were skipped. */
-  const int32_t delta = encoder_position_delta(enc.abs_pos, enc_speed_origin.abs_pos);
+  const int32_t delta = encoder_position_delta(enc.abs_pos, enc_history[enc_oldest].position);
   const int64_t denominator = (int64_t)ENC_SINGLE_MAX * elapsed_us;
   const int64_t speed = (int64_t)delta * 60000000000LL / denominator;
   const uint64_t magnitude = (uint64_t)(delta < 0 ? -delta : delta);
   const uint64_t frequency = magnitude * 1000000000ULL * pole_pairs / (uint64_t)denominator;
-  enc_speed_origin = enc;
 
   primask = __get_PRIMASK();
   __disable_irq();
