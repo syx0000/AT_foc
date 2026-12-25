@@ -500,14 +500,13 @@ void motor_speed_control_process(void)
     motor_direction_sign_get(motor_parameter_direction_inverted_get());
   const bool inhibit = (physical_error > 0 && (voltage_block & MOTOR_CURRENT_VOLTAGE_BLOCK_POSITIVE)) ||
                        (physical_error < 0 && (voltage_block & MOTOR_CURRENT_VOLTAGE_BLOCK_NEGATIVE));
-  /* The correction budget and final current limit are separate stages. */
-  const int32_t correction_limit = MOTOR_SPEED_PI_CORRECTION_LIMIT_MA;
+  /* Limit PI correction and the sum with feedforward to the available Iq. */
   const int32_t raw_iq_ma = motor_speed_pi_step_raw(&motor_speed_controller,
     ramped_speed_millirpm, speed_feedback.filtered_speed_millirpm,
     MOTOR_SPEED_PROCESS_HZ / MOTOR_SPEED_LOOP_FREQUENCY_HZ, inhibit);
   int32_t correction_ma = raw_iq_ma;
-  if (correction_ma > correction_limit) correction_ma = correction_limit;
-  if (correction_ma < -correction_limit) correction_ma = -correction_limit;
+  if (correction_ma > total_limit) correction_ma = total_limit;
+  if (correction_ma < -total_limit) correction_ma = -total_limit;
 
   feedforward_ma = motor_speed_feedforward_step(ramped_speed_millirpm - previous_reference_mrpm);
   const int64_t combined_ma = (int64_t)correction_ma + feedforward_ma;

@@ -189,7 +189,7 @@ void motor_rotor_feedback_process_fast(void)
       (int64_t)counts_per_second * motor_parameter_pole_pairs_get();
     enc_fast_phase.electrical_counts_per_second = electrical_counts_per_second;
     /* Delays are in quarter-microseconds to preserve the PWM midpoint. */
-    const uint32_t sample_delay = 4U * MOTOR_ENCODER_SAMPLE_LEAD_US;
+    const uint32_t sample_delay = 4U * MOTOR_ENCODER_PARK_COMPENSATION_US;
     const uint32_t voltage_delay = sample_delay + 6000000U / MOTOR_PWM_FREQUENCY_HZ;
 
     enc_fast_phase.sample_advance_u16 =
