@@ -2,6 +2,17 @@
 
 用于代替手工输入常用串口命令。界面包含运行控制、自动辨识、参数管理、故障诊断及原始串口终端。
 
+## DAP 烧录
+
+Windows x64 单文件版 `dist/AT_foc_hall_MotorHost.exe` 内置 pyOCD、HID、libusb 和 AT32F45x 芯片包。使用时无需安装 Python、Keil 或下载芯片包。系统需能识别探针，CMSIS-DAP v1 使用 HID，v2 需要 WinUSB。
+
+1. 先停机、关闭功率输出并断开上位机串口。退出占用探针的调试会话。接好目标板供电、公共地、SWDIO、SWCLK 和探针所需的电压参考。
+2. 打开“DAP 烧录”，选择探针和 Intel HEX 文件。默认 SWD 时钟为 1 MHz，连接不稳定时可降至 100 kHz。
+3. 确认目标是 AT32F456CEU7。程序按该型号加载算法，地址检查不能识别其他型号的同地址固件。核对镜像范围和文件名后点击“烧录并校验”并确认。
+4. 仅支持主 Flash 0x08000000–0x0807FFFF。按扇区写入，不自动解锁。镜像覆盖引导程序或参数区时会改写相应内容。读回校验通过后自动复位，失败时请保持功率输出关闭并查看日志。
+
+可用 `Start-Process .\dist\AT_foc_hall_MotorHost.exe -ArgumentList '--dap-check' -Wait -PassThru` 检查打包依赖、算法和 USB 枚举。退出码 0 表示自检通过，自检不会连接或写入目标 MCU，也不要求插入探针。
+
 ## hall / demo 固件识别
 
 连接后先发送 `version`，根据固件回显自动显示对应功能；未识别时禁用运行入口。
@@ -201,11 +212,15 @@ Hall扇区角有效与运动测速有效独立；无测速时必须额外确认�
 同向滑行启动用配置磁链和Hall电频率估算反电势作为q轴电压初值，并限制在母线允许范围；
 这不是端电压实测匹配，磁链未标定时接管效果仍需验证。反向滑行先减速到零，再经确认反向加速。
 
-使用工程机已有Python环境（已装PySide6、pyserial、PyInstaller）：
+## 构建 Windows 单文件版
+
+构建时需要 ArteryTek.AT32F45x_DFP.2.0.0.pack，默认从 `C:\Keil_v5\ARM\PACK\.Download` 读取。也可以设置环境变量 `AT32_DFP_PACK` 指向该文件的完整路径。公开分发前请确认芯片包和相关依赖的再分发条款。
 
 ```powershell
 cd tools\motor_host
-E:\src\foc_tuner\tools\python3\python.exe -m PyInstaller --noconfirm AT_foc_hall_MotorHost.spec
+python -m pip install -r requirements.txt pyinstaller "setuptools<81"
+python test_dap.py
+python -m PyInstaller --noconfirm AT_foc_hall_MotorHost.spec
 ```
 
-输出为 `dist\AT_foc_hall_MotorHost.exe`（单文件、无控制台）；`build\` 为中间文件，可删除。新环境需先执行 `python -m pip install pyinstaller`。
+输出为 `dist\AT_foc_hall_MotorHost.exe`（单文件、无控制台）。`build\` 为中间文件，可删除。

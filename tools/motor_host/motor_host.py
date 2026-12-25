@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from trace_view import TraceView
+from dap_view import DapView
 
 BAUDRATE = 921600
 PARAMETER_NAMES = [
@@ -251,6 +252,8 @@ class MotorHost(QMainWindow):
         self.parameter_tab_index = tabs.addTab(self._parameter_tab(), "参数与诊断")
         self.trace_view = TraceView(self.send_command)
         self.trace_tab_index = tabs.addTab(self.trace_view, "调试曲线")
+        self.dap_view = DapView(self)
+        self.dap_tab_index = tabs.addTab(self.dap_view, "DAP 烧录")
         tabs.currentChanged.connect(self.on_tab_changed)
         layout.addWidget(tabs)
 
@@ -736,10 +739,10 @@ class MotorHost(QMainWindow):
 
     # ---- 参数当前值静默读取：不在串口日志中回显命令与应答 ----
     def on_tab_changed(self, index: int) -> None:
-        is_trace = index == self.trace_tab_index
-        self.console_group.setVisible(not is_trace)
-        self.command_bar.setVisible(not is_trace)
-        self.main_layout.setStretchFactor(self.tabs, 1 if is_trace else 0)
+        full_page = index in (self.trace_tab_index, self.dap_tab_index)
+        self.console_group.setVisible(not full_page)
+        self.command_bar.setVisible(not full_page)
+        self.main_layout.setStretchFactor(self.tabs, 1 if full_page else 0)
         if index == self.parameter_tab_index:
             self.request_active_parameters()
 
@@ -861,11 +864,19 @@ class MotorHost(QMainWindow):
         self.console.moveCursor(QTextCursor.End)
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        if self.dap_view.busy:
+            event.ignore()
+            QMessageBox.information(self, "DAP 烧录", "请等待 DAP 操作完成后再退出。")
+            return
         self.disconnect()
         event.accept()
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--dap-check"]:
+        from dap_flash import check_backend
+        check_backend()
+        sys.exit(0)
     app = QApplication(sys.argv)
     window = MotorHost()
     window.show()
