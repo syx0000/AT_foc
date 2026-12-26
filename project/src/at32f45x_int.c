@@ -39,6 +39,7 @@
 #include "motor_hall_port.h"
 #include "motor_hall_decoder.h"
 #include "motor_hall_angle_estimator.h"
+#include "motor_timebase.h"
 #elif (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_ENCODER)
 #include "encoder_rs485.h"
 #endif
@@ -337,6 +338,15 @@ void ADC1_2_IRQHandler(void)
   if(adc_interrupt_flag_get(ADC1, ADC_PCCE_FLAG) != RESET)
   {
     /* add user code begin ADC1_ADC_PCCE_FLAG */
+#if (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_HALL)
+    /* TMR1 and DWT both run at HCLK. Recover the ADC trigger at the
+       last counter turnaround before processing the current samples. */
+    const uint32_t pwm_count = MOTOR_PWM_TIMER->cval;
+    const uint32_t now_cycles = motor_timebase_cycles_get();
+    const uint32_t sample_cycles = now_cycles -
+      ((MOTOR_PWM_TIMER->ctrl1_bit.cnt_dir & 1U) ?
+       MOTOR_PWM_COMPARE_MAX - pwm_count : pwm_count);
+#endif
     /* clear flag */
     adc_flag_clear(ADC1, ADC_PCCE_FLAG);
     motor_adc_port_fast_sample_capture(&adc_fast_sample);
@@ -348,7 +358,7 @@ void ADC1_2_IRQHandler(void)
     monitor_overcurrent_pending = false;
     motor_open_loop_fast_process();
 #if (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_HALL)
-    motor_hall_angle_estimator_fast_process();
+    motor_hall_angle_estimator_fast_process(sample_cycles);
 #elif (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_ENCODER)
     encoder_rs485_collect();
     motor_rotor_feedback_process_fast();

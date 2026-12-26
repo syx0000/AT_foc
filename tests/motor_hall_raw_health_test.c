@@ -20,11 +20,17 @@ int main(void) {
   motor_rotor_feedback_init();
   h.valid=true; h.state=1; raw=1;
   CHECK(motor_rotor_feedback_read(&f) && f.valid && !f.speed_valid);
+  CHECK(motor_rotor_feedback_foc_angle(&f,true)==f.electrical_angle_u16);
   raw=0; CHECK(motor_rotor_feedback_read(&f) && !f.valid);
   raw=7; CHECK(motor_rotor_feedback_read(&f) && !f.valid);
   raw=5; CHECK(motor_rotor_feedback_read(&f) && !f.valid);
   raw=1; h.health_fault=true; CHECK(motor_rotor_feedback_read(&f) && !f.valid);
   h.health_fault=false; e.valid=true; e.direction=1; e.electrical_frequency_millihz=10000;
+  e.electrical_angle_u16=65530; e.voltage_advance_u16=20;
   CHECK(motor_rotor_feedback_read(&f) && f.valid && f.speed_valid);
+  CHECK(motor_rotor_feedback_foc_angle(&f,false)==65530);
+  CHECK(motor_rotor_feedback_foc_angle(&f,true)==14);
+  e.direction=-1; e.electrical_angle_u16=5; e.voltage_advance_u16=-20;
+  CHECK(motor_rotor_feedback_read(&f) && motor_rotor_feedback_foc_angle(&f,true)==65521);
   return 0;
 }

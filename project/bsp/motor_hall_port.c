@@ -150,17 +150,19 @@ uint32_t motor_hall_port_quiet_us(void)
 void motor_hall_port_edge_capture(void)
 {
   uint32_t captured = tmr_channel_value_get(MOTOR_HALL_CAPTURE_TIMER, TMR_SELECT_CHANNEL_1);
-  uint64_t now = motor_hall_timer_now();
-  uint64_t epoch = now & ~65535ULL;
-  uint32_t primask;
-  if (captured > (uint32_t)(now & 65535U)) epoch -= 65536ULL;
-  primask=__get_PRIMASK();
+  uint32_t primask = __get_PRIMASK();
   __disable_irq();
+  uint64_t now = motor_hall_timer_now();
+  uint32_t now_cycles = motor_timebase_cycles_get();
+  uint64_t epoch = now & ~65535ULL;
+  if (captured > (uint32_t)(now & 65535U)) epoch -= 65536ULL;
   motor_hall_capture_ticks = epoch + captured;
   motor_hall_port_sample.capture_us = (uint32_t)motor_hall_capture_ticks;
   motor_hall_port_sample.state = motor_hall_port_raw_state_get();
   motor_hall_port_sample.edge_count++;
-  motor_hall_port_sample.timestamp_cycles = motor_timebase_cycles_get();
+  /* Map the latched 1 MHz edge to DWT, excluding IRQ service latency. */
+  motor_hall_port_sample.timestamp_cycles = now_cycles -
+    (uint32_t)(now - motor_hall_capture_ticks) * (system_core_clock / 1000000U);
   __set_PRIMASK(primask);
 }
 

@@ -14,6 +14,7 @@ try {
 static motor_hall_port_sample_t motor_hall_port_sample;
 static uint64_t motor_hall_timer_epoch,motor_hall_capture_ticks;
 static unsigned counter,captured,dwt;
+uint32_t system_core_clock=192000000U;
 static bool overflow;
 #define MOTOR_HALL_CAPTURE_TIMER 0
 #define TMR_OVF_FLAG 0
@@ -31,9 +32,11 @@ uint8_t motor_hall_port_raw_state_get(void) { return 1; }
 int main(void) {
   counter=500; captured=450; dwt=999999;
   motor_hall_port_edge_capture(); CHECK(motor_hall_port_sample.capture_us==450);
+  CHECK(motor_hall_port_sample.timestamp_cycles==dwt-50U*192U);
   CHECK(motor_hall_port_quiet_us()==50);
   counter=5; overflow=true; captured=65530;
   motor_hall_port_edge_capture(); CHECK(motor_hall_port_sample.capture_us==65530);
+  CHECK(motor_hall_port_sample.timestamp_cycles==dwt-11U*192U);
   CHECK(motor_hall_port_quiet_us()==11);
   motor_hall_port_overflow_capture(); CHECK(!overflow && motor_hall_timer_epoch==65536);
   counter=20; captured=10;

@@ -237,7 +237,9 @@ uint16_t motor_rotor_feedback_foc_angle(const motor_rotor_feedback_t *feedback,
     return (uint16_t)(feedback->electrical_angle_u16 + advance);
   }
 #else
-  (void)voltage_apply;
+  if (voltage_apply && feedback->source == MOTOR_ROTOR_FEEDBACK_SOURCE_HALL &&
+      feedback->valid && feedback->speed_valid)
+    return (uint16_t)(feedback->electrical_angle_u16 + feedback->hall_voltage_advance_u16);
 #endif
   return feedback->electrical_angle_u16;
 }
@@ -317,6 +319,7 @@ static bool motor_rotor_feedback_read_impl(motor_rotor_feedback_t *feedback,
     (void)current_only;
     motor_hall_angle_estimator_t estimator;
     motor_hall_sample_t hall;
+    feedback->hall_voltage_advance_u16 = 0;
     motor_parameter_t parameter;
     uint16_t sector_span_u16;
     uint16_t standstill_angle_u16;
@@ -372,6 +375,7 @@ static bool motor_rotor_feedback_read_impl(motor_rotor_feedback_t *feedback,
       ((uint64_t)estimator.electrical_frequency_millihz * 60U) / pole_pairs);
     feedback->source = MOTOR_ROTOR_FEEDBACK_SOURCE_HALL;
     feedback->electrical_angle_u16 = estimator.electrical_angle_u16;
+    feedback->hall_voltage_advance_u16 = estimator.voltage_advance_u16;
     primask = __get_PRIMASK();
     __disable_irq();
     feedback->mechanical_angle_u16 =

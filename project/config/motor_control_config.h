@@ -72,13 +72,13 @@
 #define MOTOR_HALL_EDGE_ANGLE_STATE_6_U16         49271U
 /* 由35 Hz闭环平均Vd/Vq=-2910/3333 mV计算，补偿开环标定引入的41.1度超前角。 */
 #define MOTOR_HALL_ROTOR_ANGLE_OFFSET_U16            448U
-#define MOTOR_HALL_DYNAMIC_COMPENSATION_DELAY_US      75U
+/* Residual Park delay. Saved hall_delay_us overrides the default. */
+#define MOTOR_HALL_DYNAMIC_COMPENSATION_DELAY_US      10U
+#define MOTOR_HALL_VOLTAGE_ADVANCE_Q16            32768L /* 0.5 PWM period */
 #define MOTOR_HALL_DYNAMIC_COMPENSATION_MAXIMUM_U16 5461U /* 30度电角 */
 #define MOTOR_HALL_SIGNAL_TIMEOUT_MS               1000U
-/* Hall角度解算（对应mclib）：边沿硬对齐扇区边界角，按测得电频率固定步长累加，
- * 超前边界角70°电角后冻结累加（max_angle_err）。无边沿超时取
- * 扇区周期x MOTOR_HALL_TIMEOUT_SECTORS，且不小于MOTOR_HALL_MINIMUM_TIMEOUT_MS。 */
-#define MOTOR_HALL_MAX_ANGLE_LEAD_U16                12743U /* 70°电角 */
+/* 外推含延迟补偿不超过标定扇区。超过预计周期的 1.5 倍后向中心回退。 */
+#define MOTOR_HALL_CENTER_SLEW_U16                    18U /* 约 0.1°电角 / PWM */
 #define MOTOR_HALL_MINIMUM_TIMEOUT_MS                  100U
 #define MOTOR_HALL_TIMEOUT_SECTORS                       3U
 /* 16 kHz current loop: tolerate brief Hall input/decoder glitches (10 ms). */

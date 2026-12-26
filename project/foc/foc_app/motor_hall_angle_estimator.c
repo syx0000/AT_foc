@@ -22,8 +22,37 @@ static uint32_t motor_hall_phase_accumulator;
 static int32_t motor_hall_phase_step;
 static int32_t motor_hall_dynamic_compensation_u16;
 static uint32_t motor_hall_last_edge_cycles;
+static uint32_t motor_hall_phase_cycles;
+static int32_t motor_hall_voltage_advance;
+static bool motor_hall_centering;
+
+/* TMR1 runs at the core clock. One Q16.16 step spans a full PWM period. */
+static int64_t motor_hall_phase_delta(uint32_t cycles)
+{
+  return ((int64_t)motor_hall_phase_step * cycles) / (2L * MOTOR_PWM_PERIOD_COUNTS);
+}
 /* 最近一次边沿对齐的边界角，用于超前冻结判据。 */
 static uint16_t motor_hall_edge_boundary_u16;
+static uint16_t motor_hall_span_u16;
+static uint32_t motor_hall_center_after_cycles;
+
+/* Clamp the compensated angle as well as the accumulator. A small lag at
+ * entry is intentional while the existing edge correction converges. */
+static void motor_hall_publish_angle(void)
+{
+  int32_t direction = motor_hall_phase_step < 0 ? -1 : 1;
+  uint16_t angle = (uint16_t)(motor_hall_phase_accumulator >> 16);
+  int32_t lead = direction * (int16_t)(angle - motor_hall_edge_boundary_u16);
+  int32_t compensation = motor_hall_dynamic_compensation_u16;
+  if (lead + direction * compensation > motor_hall_span_u16)
+    compensation = direction * ((int32_t)motor_hall_span_u16 - lead);
+  motor_hall_angle_estimator.dynamic_compensation_u16 = compensation;
+  motor_hall_angle_estimator.electrical_angle_u16 = (uint16_t)(angle + compensation);
+  int32_t available = motor_hall_span_u16 - lead - direction * compensation;
+  motor_hall_angle_estimator.voltage_advance_u16 = (int16_t)(
+    direction * motor_hall_voltage_advance > available ?
+    direction * available : motor_hall_voltage_advance);
+}
 /* 各方向、各状态的扇区持续周期，仅用于自适应无边沿超时。 */
 static uint32_t motor_hall_sector_interval_cycles[2][8];
 static int32_t motor_hall_correction_remaining;
@@ -42,6 +71,7 @@ static void motor_hall_angle_estimator_invalidate(void)
   motor_hall_angle_estimator.valid = false;
   motor_hall_angle_estimator.direction = 0;
   motor_hall_angle_estimator.dynamic_compensation_u16 = 0;
+  motor_hall_angle_estimator.voltage_advance_u16 = 0;
   motor_hall_angle_estimator.phase_step = 0;
   motor_hall_angle_estimator.edge_error_u16 = 0;
   motor_hall_angle_estimator.sector_interval_cycles = 0U;
@@ -111,9 +141,10 @@ void motor_hall_angle_estimator_edge_process(void)
   motor_parameter_t parameter;
   uint16_t boundary_angle_u16;
   uint16_t predicted_angle_u16;
+  uint16_t span;
   uint32_t expected_sector_interval_cycles;
   uint8_t direction_index;
-  int32_t base_phase_step;
+  int32_t base_phase_step, dynamic_compensation;
   bool tables_changed;
   uint32_t publish_primask;
 
@@ -149,6 +180,12 @@ void motor_hall_angle_estimator_edge_process(void)
     memcpy(motor_hall_cached_entry,parameter.hall_entry_angle_u16,sizeof(motor_hall_cached_entry));
     motor_hall_cached_offset=parameter.hall_rotor_offset_u16;
   }
+  if (!motor_hall_sector_span_get(parameter.hall_positive_next,
+      parameter.hall_entry_angle_u16, hall_sample.state, &span) || span >= 32768U)
+  {
+    motor_hall_angle_estimator_invalidate();
+    return;
+  }
   direction_index = (hall_sample.direction > 0) ? 0U : 1U;
   expected_sector_interval_cycles = (uint32_t)(
     ((uint64_t)system_core_clock * 1000U) /
@@ -168,7 +205,7 @@ void motor_hall_angle_estimator_edge_process(void)
         hall_sample.electrical_frequency_millihz, hall_sample.direction,
         parameter.hall_delay_compensation_us,
         MOTOR_HALL_DYNAMIC_COMPENSATION_MAXIMUM_U16,
-        &motor_hall_dynamic_compensation_u16)))
+        &dynamic_compensation)))
   {
     motor_hall_angle_estimator_invalidate();
     return;
@@ -177,10 +214,17 @@ void motor_hall_angle_estimator_edge_process(void)
   /* Publish phase/correction/step together against the higher-priority ADC ISR. */
   publish_primask=__get_PRIMASK();
   __disable_irq();
+  /* Compare predicted and measured phase at the same edge time. ADC
+   * may already have sampled after capture but before this edge ISR. */
+  int32_t dt = (int32_t)(hall_sample.timestamp_cycles - motor_hall_phase_cycles);
+  if (motor_hall_angle_estimator.valid && !motor_hall_centering &&
+      dt > 0 && dt <= (int32_t)(2U * MOTOR_PWM_PERIOD_COUNTS))
+    motor_hall_phase_accumulator += (uint32_t)motor_hall_phase_delta((uint32_t)dt);
   predicted_angle_u16 = (uint16_t)(motor_hall_phase_accumulator >> 16);
   motor_hall_angle_estimator.edge_error_u16 =
     (int16_t)(boundary_angle_u16 - predicted_angle_u16);
-  if (!tables_changed && motor_hall_angle_estimator.valid &&
+  if (!tables_changed && motor_hall_angle_estimator.valid && !motor_hall_centering &&
+      dt >= 0 && dt <= (int32_t)(2U * MOTOR_PWM_PERIOD_COUNTS) &&
       motor_hall_angle_estimator.direction==hall_sample.direction &&
       hall_sample.electrical_frequency_millihz>=10000U &&
       motor_hall_angle_estimator.edge_error_u16>=-2731 &&
@@ -192,16 +236,22 @@ void motor_hall_angle_estimator_edge_process(void)
     motor_hall_correction_remaining=0;
   }
   motor_hall_phase_step = base_phase_step;
+  motor_hall_phase_cycles = hall_sample.timestamp_cycles;
+  motor_hall_centering = false;
+  motor_hall_voltage_advance = (int32_t)(
+    ((int64_t)base_phase_step * MOTOR_HALL_VOLTAGE_ADVANCE_Q16) / 4294967296LL);
+  motor_hall_dynamic_compensation_u16 = dynamic_compensation;
+  motor_hall_span_u16 = span;
+  /* Nominal sector time scaled by actual width and a 50% grace period. */
+  motor_hall_center_after_cycles = (uint32_t)(
+    ((uint64_t)expected_sector_interval_cycles * span * 9U) >> 16);
   motor_hall_edge_boundary_u16 = boundary_angle_u16;
 
   motor_hall_angle_estimator.sector_interval_cycles =
     motor_hall_sector_interval_cycles[direction_index][hall_sample.state];
   motor_hall_angle_estimator.phase_step = motor_hall_phase_step;
   motor_hall_last_edge_cycles = hall_sample.timestamp_cycles;
-  motor_hall_angle_estimator.electrical_angle_u16 = (uint16_t)(
-    (int32_t)(motor_hall_phase_accumulator >> 16) + motor_hall_dynamic_compensation_u16);
-  motor_hall_angle_estimator.dynamic_compensation_u16 =
-    motor_hall_dynamic_compensation_u16;
+  motor_hall_publish_angle();
   motor_hall_angle_estimator.electrical_frequency_millihz = (uint32_t)(
     ((uint64_t)((motor_hall_phase_step < 0) ?
       -(int64_t)motor_hall_phase_step : motor_hall_phase_step) *
@@ -212,12 +262,13 @@ void motor_hall_angle_estimator_edge_process(void)
   __set_PRIMASK(publish_primask);
 }
 
-void motor_hall_angle_estimator_fast_process(void)
+void motor_hall_angle_estimator_fast_process(uint32_t sample_cycles)
 {
   uint32_t timeout_cycles =
     (system_core_clock / 1000U) * MOTOR_HALL_SIGNAL_TIMEOUT_MS;
   uint32_t adaptive_timeout_cycles;
-  int16_t lead_u16;
+  uint32_t elapsed;
+  int64_t lead;
   int32_t correction;
   int32_t correction_limit;
 
@@ -239,33 +290,50 @@ void motor_hall_angle_estimator_fast_process(void)
       timeout_cycles = adaptive_timeout_cycles;
   }
 
-  if (motor_timebase_cycles_elapsed(motor_hall_last_edge_cycles) > timeout_cycles)
+  elapsed = sample_cycles - motor_hall_last_edge_cycles;
+  /* The Hall edge can occur between the ADC trigger and conversion complete. */
+  if ((int32_t)elapsed < 0) return;
+  if (elapsed > timeout_cycles)
   {
     motor_hall_angle_estimator_invalidate();
     return;
   }
 
-  /* 估计角相对边界角超前达到上限后停止累加，等待下一边沿
-   * （对应mclib max_angle_err）。 */
+  /* Match the standstill fallback exactly, including reverse odd widths.
+   * Start from the last published angle to avoid dropping delay in one tick. */
+  uint32_t dt = sample_cycles - motor_hall_phase_cycles;
+  if ((int32_t)dt <= 0) return;
+  motor_hall_phase_cycles = sample_cycles;
+  if (elapsed >= motor_hall_center_after_cycles)
+  {
+    motor_hall_centering = true;
+    motor_hall_voltage_advance = 0;
+    uint16_t center = (uint16_t)((motor_hall_phase_step > 0 ? motor_hall_edge_boundary_u16 : motor_hall_edge_boundary_u16 - motor_hall_span_u16)
+                                 + motor_hall_span_u16 / 2U);
+    uint16_t angle = motor_hall_angle_estimator.electrical_angle_u16;
+    int32_t delta = (int16_t)(center - angle);
+    if (delta > (int32_t)MOTOR_HALL_CENTER_SLEW_U16) delta = MOTOR_HALL_CENTER_SLEW_U16;
+    if (delta < -(int32_t)MOTOR_HALL_CENTER_SLEW_U16) delta = -(int32_t)MOTOR_HALL_CENTER_SLEW_U16;
+    motor_hall_phase_accumulator = (uint32_t)(uint16_t)(angle + delta) << 16;
+    motor_hall_correction_remaining = 0;
+    motor_hall_dynamic_compensation_u16 = 0;
+    motor_hall_publish_angle();
+    return;
+  }
   correction=motor_hall_correction_step(motor_hall_correction_remaining);
   /* A negative correction must not reverse the moving angle trajectory. */
-  correction_limit=(int32_t)(((motor_hall_phase_step<0 ?
-    -(int64_t)motor_hall_phase_step : motor_hall_phase_step)) / 131072LL);
-  if (correction_limit<1) correction_limit=1;
+  const int64_t advance = motor_hall_phase_delta(dt);
+  correction_limit=(int32_t)((advance < 0 ? -advance : advance) / 131072LL);
   if (correction>correction_limit) correction=correction_limit;
   if (correction<-correction_limit) correction=-correction_limit;
   motor_hall_correction_remaining-=correction;
-  motor_hall_phase_accumulator+=(uint32_t)((int64_t)correction*65536LL);
-  lead_u16 = (int16_t)((uint16_t)(motor_hall_phase_accumulator >> 16) -
-                       motor_hall_edge_boundary_u16);
-  if (((motor_hall_phase_step > 0) &&
-       (lead_u16 < (int16_t)MOTOR_HALL_MAX_ANGLE_LEAD_U16)) ||
-      ((motor_hall_phase_step < 0) &&
-       (lead_u16 > -(int16_t)MOTOR_HALL_MAX_ANGLE_LEAD_U16)))
-    motor_hall_phase_accumulator += (uint32_t)motor_hall_phase_step;
-  motor_hall_angle_estimator.electrical_angle_u16 =
-    (uint16_t)((int32_t)(motor_hall_phase_accumulator >> 16) +
-               motor_hall_dynamic_compensation_u16);
+  lead = (int32_t)(motor_hall_phase_accumulator - ((uint32_t)motor_hall_edge_boundary_u16 << 16));
+  lead += (int64_t)correction * 65536LL + advance;
+  const int64_t limit = (int64_t)motor_hall_span_u16 << 16;
+  if (motor_hall_phase_step > 0 && lead > limit) lead = limit;
+  if (motor_hall_phase_step < 0 && lead < -limit) lead = -limit;
+  motor_hall_phase_accumulator = ((uint32_t)motor_hall_edge_boundary_u16 << 16) + (uint32_t)lead;
+  motor_hall_publish_angle();
 }
 
 bool motor_hall_angle_estimator_read(motor_hall_angle_estimator_t *estimator)
