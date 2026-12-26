@@ -23,6 +23,7 @@ typedef struct
 {
   motor_rotor_feedback_source_t source; /**< 当前反馈来源。 */
   uint16_t electrical_angle_u16;        /**< 转子电角度，U16一周制。 */
+  int16_t hall_voltage_advance_u16;    /**< Hall 反 Park 额外补偿，静止时为零。 */
   uint16_t mechanical_angle_u16;        /**< 单圈机械角度，U16一周制。 */
   int32_t mechanical_speed_millirpm;    /**< 有符号物理机械转速，单位0.001 rpm。 */
   uint32_t electrical_frequency_millihz;/**< 电频率绝对值，单位mHz。 */

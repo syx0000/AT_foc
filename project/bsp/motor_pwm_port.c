@@ -87,7 +87,7 @@ bool motor_pwm_port_output_enable(void)
     return false;
   }
 
-  MOTOR_PWM_TIMER->brk_bit.brken = TRUE;
+  MOTOR_PWM_TIMER->brk_bit.brken = FALSE;
   __DSB();
 
   if (!motor_pwm_port_fault_check())

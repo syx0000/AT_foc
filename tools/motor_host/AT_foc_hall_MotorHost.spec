@@ -1,16 +1,31 @@
 # -*- mode: python ; coding: utf-8 -*-
 
 
+from pathlib import Path
+import sys
+sys.path.insert(0, SPECPATH)
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_entry_point, collect_submodules
+from dap_flash import pack_path
+
+datas = [(str(pack_path()), '.')]
+hidden = collect_submodules('pkg_resources._vendor')
+for group in ('pyocd.probe', 'pyocd.rtos'):
+    metadata, modules = collect_entry_point(group)
+    datas += metadata
+    hidden += modules
+for package in ('pyocd', 'libusb_package', 'capstone'):
+    datas += collect_data_files(package)
+
 a = Analysis(
-    ['E:\\src\\AT_foc_hall_rs485\\tools\\motor_host\\motor_host.py'],
+    [str(Path(SPECPATH) / 'motor_host.py')],
     pathex=[],
-    binaries=[],
-    datas=[],
-    hiddenimports=[],
+    binaries=collect_dynamic_libs('libusb_package') + collect_dynamic_libs('capstone'),
+    datas=datas,
+    hiddenimports=hidden + ['hid', 'usb.backend.libusb1'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=['cmsis_pack_manager'],
     noarchive=False,
     optimize=0,
 )

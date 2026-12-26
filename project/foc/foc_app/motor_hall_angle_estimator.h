@@ -14,6 +14,7 @@
 
 typedef struct
 {
+  int16_t voltage_advance_u16;        /**< 从采样到电压作用时刻的额外电角度。 */
   int32_t dynamic_compensation_u16;    /**< 按电角速度和延迟计算的有符号角度补偿。 */
   int32_t phase_step;                  /**< 当前Q16.16有符号快速环相位步长。 */
   int32_t edge_error_u16;              /**< 最近一次Hall边沿的有符号预测角误差。 */
@@ -50,12 +51,12 @@ void motor_hall_angle_estimator_motion_reset(void);
 void motor_hall_angle_estimator_edge_process(void);
 
 /**
- * @brief 执行一次10 kHz Hall边沿间电角度插值。
- * @param 无。
+ * @brief 按 ADC 触发时间插值 Hall 电角度。
+ * @param sample_cycles ADC 触发时刻的 DWT 周期计数。
  * @return 无。
- * @details 按最近完整Hall周期频率和物理方向推进32位相位累加器；超过100 ms没有边沿则失效。
+ * @details 超过自适应无边沿超时时间后失效。
  */
-void motor_hall_angle_estimator_fast_process(void);
+void motor_hall_angle_estimator_fast_process(uint32_t sample_cycles);
 
 /**
  * @brief 原子读取Hall电角度估算结果。

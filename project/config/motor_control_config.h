@@ -23,9 +23,9 @@
 #define MOTOR_CURRENT_OFFSET_DIFFERENCE_MAX      80U
 
 /* 电机能力、控制限幅与保护参数，单位均为mA。 */
-#define MOTOR_CURRENT_COMMAND_MAX_MA           60000L
-#define MOTOR_SOFTWARE_OVERCURRENT_MA          64000L
-#define MOTOR_SOFTWARE_OVERCURRENT_SAMPLES        30U /* ADC window: 1.875 ms @16 kHz */
+#define MOTOR_CURRENT_COMMAND_MAX_MA           65900L
+#define MOTOR_SOFTWARE_OVERCURRENT_MA          65900L
+#define MOTOR_SOFTWARE_OVERCURRENT_SAMPLES        30000U /* ADC window: 1875 ms @16 kHz */
 #define MOTOR_ADC_OVERCURRENT_DELTA_COUNTS \
   ((MOTOR_SOFTWARE_OVERCURRENT_MA * 1ULL * MOTOR_ADC_FULL_SCALE_COUNTS * \
     MOTOR_CURRENT_SHUNT_UOHM * MOTOR_CURRENT_CSA_GAIN) / \
@@ -72,13 +72,13 @@
 #define MOTOR_HALL_EDGE_ANGLE_STATE_6_U16         49271U
 /* 由35 Hz闭环平均Vd/Vq=-2910/3333 mV计算，补偿开环标定引入的41.1度超前角。 */
 #define MOTOR_HALL_ROTOR_ANGLE_OFFSET_U16            448U
-#define MOTOR_HALL_DYNAMIC_COMPENSATION_DELAY_US      75U
+/* Residual Park delay. Saved hall_delay_us overrides the default. */
+#define MOTOR_HALL_DYNAMIC_COMPENSATION_DELAY_US      10U
+#define MOTOR_HALL_VOLTAGE_ADVANCE_Q16            32768L /* 0.5 PWM period */
 #define MOTOR_HALL_DYNAMIC_COMPENSATION_MAXIMUM_U16 5461U /* 30度电角 */
 #define MOTOR_HALL_SIGNAL_TIMEOUT_MS               1000U
-/* Hall角度解算（对应mclib）：边沿硬对齐扇区边界角，按测得电频率固定步长累加，
- * 超前边界角70°电角后冻结累加（max_angle_err）。无边沿超时取
- * 扇区周期x MOTOR_HALL_TIMEOUT_SECTORS，且不小于MOTOR_HALL_MINIMUM_TIMEOUT_MS。 */
-#define MOTOR_HALL_MAX_ANGLE_LEAD_U16                12743U /* 70°电角 */
+/* 外推含延迟补偿不超过标定扇区。超过预计周期的 1.5 倍后向中心回退。 */
+#define MOTOR_HALL_CENTER_SLEW_U16                    18U /* 约 0.1°电角 / PWM */
 #define MOTOR_HALL_MINIMUM_TIMEOUT_MS                  100U
 #define MOTOR_HALL_TIMEOUT_SECTORS                       3U
 /* 16 kHz current loop: tolerate brief Hall input/decoder glitches (10 ms). */
@@ -105,8 +105,8 @@
 /* Legacy Flash parameter defaults only; speed-loop stall shutdown is removed. */
 #define MOTOR_SPEED_STALL_SPEED_RPM                     30U
 #define MOTOR_SPEED_STALL_TIME_MS                     1000U
-#define MOTOR_SPEED_CONTROL_CURRENT_LIMIT_MA         60000L
-#define MOTOR_SPEED_CONTROL_DEFAULT_CURRENT_MA       60000L
+#define MOTOR_SPEED_CONTROL_CURRENT_LIMIT_MA         65900L
+#define MOTOR_SPEED_CONTROL_DEFAULT_CURRENT_MA       65900L
 #if (MOTOR_SPEED_CONTROL_DEFAULT_CURRENT_MA > MOTOR_SPEED_CONTROL_CURRENT_LIMIT_MA)
 #error "default speed current exceeds configurable limit"
 #endif
@@ -160,7 +160,7 @@
 #define MOTOR_CURRENT_CONTROL_FEEDFORWARD_LIMIT_DENOMINATOR 3U
 #define MOTOR_CURRENT_CONTROL_TRACKING_GAIN_Q15      16384U
 #define MOTOR_CURRENT_CONTROL_TRACKING_DEADBAND_MV      64U
-#define MOTOR_CURRENT_CONTROL_ABORT_CURRENT_MA       64000L
+#define MOTOR_CURRENT_CONTROL_ABORT_CURRENT_MA       65900L
 
 /* Independent current-mode I/F startup and Hall handover. */
 #define MOTOR_CURRENT_STARTUP_ALIGNMENT_CURRENT_MA   10000L
