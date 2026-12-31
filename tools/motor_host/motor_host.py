@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 
 from trace_view import TraceView
 from dap_view import DapView
+from parameter_sync_view import ParameterSyncDialog
 
 BAUDRATE = 921600
 PARAMETER_NAMES = [
@@ -67,6 +68,8 @@ ACTIVE_FIELD_MAP = {
                        "current_ki_q15"],
     "speed_pi_q20": ["speed_kp_q20", "speed_ki_q20"],
     "hall_offset_u16": ["hall_rotor_offset_u16"],
+    "stall_speed_rpm": ["stall_speed_rpm"],
+    "stall_time_ms": ["stall_time_ms"],
     "hall_delay_us": ["hall_delay_us"],
     "flux_linkage_uwb": ["flux_linkage_uwb"],
     "speed_maximum_rpm": ["speed_maximum_rpm"],
@@ -76,13 +79,16 @@ ACTIVE_FIELD_MAP = {
 ACTIVE_FIELD_MAP.update({name: [name] for name in PARAMETER_NAMES if name not in ACTIVE_FIELD_MAP})
 PARAMETER_RANGES = {'startup_align_ma': (1, 24999), 'startup_align_ms': (10, 2000), 'startup_if_max_ma': (1600, 24999), 'startup_ramp_mhz_s': (1000, 100000), 'startup_timeout_ms': (500, 15000), 'offset_iq_ma': (1, 20000), 'offset_voltage_pct': (1, 57), 'offset_voltage_mv': (100, 27700), 'offset_settle_ms': (100, 10000), 'offset_measure_ms': (100, 10000), 'flux_iq_ma': (1, 20000), 'flux_voltage_pct': (1, 57), 'flux_voltage_mv': (100, 27700), 'flux_settle_ms': (100, 10000), 'flux_measure_ms': (100, 10000), 'hall_scan_mv': (100, 4800), 'hall_scan_mhz': (1000, 20000), 'stall_speed_rpm': (1, 500), 'stall_time_ms': (100, 10000), 'can_node_id': (1, 127)}
 SILENT_QUERY = "motor params active"
+SPEED_RAMP_RANGE = (1, 1000000)
 PARAMETER_RANGES.update({
-    "speed_deceleration_rpm_per_s": (1, 1000000),
+    "speed_acceleration_rpm_per_s": SPEED_RAMP_RANGE,
+    "speed_deceleration_rpm_per_s": SPEED_RAMP_RANGE,
     "speed_startup_iq_slew_ma_s": (1000, 1000000),
 })
 PARAMETER_HELP = {
-    "speed_deceleration_rpm_per_s": "速度减速斜率，rpm/s，默认30000；换向先降至零，再等待实测零速确认",
-    "speed_startup_iq_slew_ma_s": "启动Iq幅值上升速率，mA/s，默认200000（200 A/s）；降低限流及零限流立即生效",
+    "speed_acceleration_rpm_per_s": "速度加速斜率，rpm/s，默认 200000。限流时实际加速度可能较低。",
+    "speed_deceleration_rpm_per_s": "速度减速斜率，rpm/s，默认 90000。换向先降至零，再等待实测零速确认。",
+    "speed_startup_iq_slew_ma_s": "启动 Iq 幅值上升速率，mA/s，默认 1000000（1000 A/s）。降低限流及零限流立即生效。",
     "startup_timeout_ms": "电流启动超时，ms；必须大于对齐时间",
     "offset_iq_ma": "Hall补偿测量Iq，mA",
     "offset_voltage_pct": "Hall补偿电压上限占母线百分比",
@@ -96,17 +102,31 @@ PARAMETER_HELP = {
     "flux_measure_ms": "磁链采样时间，ms",
     "hall_scan_mv": "Hall角度标定开环扫描电压，mV；不是闭环限流",
     "hall_scan_mhz": "Hall角度标定电频率，mHz；4对极时5000对应75 rpm",
-    "stall_speed_rpm": "堵转低速门槛，rpm；Iq指令同时达到当前限幅才开始计时",
-    "stall_time_ms": "堵转条件连续成立时间，ms",
+    "stall_speed_rpm": "堵转速度兼容字段，rpm。当前固件不使用该值触发停机。",
+    "stall_time_ms": "堵转时间兼容字段，ms。当前固件不使用该值触发停机。",
     "can_node_id": "标准CAN节点ID；接受候选后立即切换，需同步修改对端ID",
 }
 SILENT_TIMEOUT_MS = 1500
 
 ENCODER_COMMANDS = {"encoder", "encoder test", "encoder zero"}
 EXTENDED_PARAMETERS = ("speed_inertia_nkg_m2",)
-ACTIVE_FIELD_MAP.update({name: [name] for name in EXTENDED_PARAMETERS})
-PARAMETER_RANGES["speed_inertia_nkg_m2"] = (0, 2147483647)
-PARAMETER_HELP["speed_inertia_nkg_m2"] = "电机轴侧等效惯量，nkg·m²。0 关闭加速度前馈。"
+DOB_PARAMETERS = ("speed_dob_gain_permille", "speed_dob_bandwidth_hz", "speed_dob_limit_ma")
+TUNING_PARAMETERS = ("speed_pi_bandwidth_hz", *DOB_PARAMETERS)
+ACTIVE_FIELD_MAP.update({name: [name] for name in (*EXTENDED_PARAMETERS, *TUNING_PARAMETERS)})
+PARAMETER_RANGES.update({
+    "speed_inertia_nkg_m2": (0, 2147483647),
+    "speed_pi_bandwidth_hz": (1, 30),
+    "speed_dob_gain_permille": (0, 500),
+    "speed_dob_bandwidth_hz": (1, 50),
+    "speed_dob_limit_ma": (0, 10000),
+})
+PARAMETER_HELP.update({
+    "speed_inertia_nkg_m2": "电机轴侧等效惯量，nkg·m²，默认 600000。0 关闭加速度前馈和 DOB。",
+    "speed_pi_bandwidth_hz": "速度 PI 设计带宽（Hz）。设置候选值后，在自动辨识页点击「计算速度 PI」生成新增益。",
+    "speed_dob_gain_permille": "DOB 补偿增益（‰），默认 500（50%）。0 只观测。在调试曲线 25 组比较估计与补偿。",
+    "speed_dob_bandwidth_hz": "DOB 低通截止频率（Hz）。提高带宽会增加测速噪声对补偿的影响。",
+    "speed_dob_limit_ma": "DOB 补偿电流的绝对值上限，默认 5000 mA。合成后的 Iq 仍受总限流约束。",
+})
 
 # demo uses the vendor gains divided by 2**shift.
 DEMO_PARAMETER_NAMES = [
@@ -187,6 +207,11 @@ class MotorHost(QMainWindow):
         self.setWindowTitle("AT_foc_hall 电机调试工具")
         self.resize(1120, 760)
         self.serial_port: serial.Serial | None = None
+        self.dap_programming = False
+        self.dap_version_timer = QTimer(self)
+        self.dap_version_timer.setSingleShot(True)
+        self.dap_version_timer.timeout.connect(self._query_after_dap)
+        self.dap_version_attempts = 0
         self.firmware_type = "unknown"
         self.sensor_mode_reported = False
         self.commissioning_command: str | None = None
@@ -208,6 +233,7 @@ class MotorHost(QMainWindow):
         self.silent_timer.setSingleShot(True)
         self.silent_timer.timeout.connect(self.silent_query_timeout)
         self._build_ui()
+        self.sync_dialog = ParameterSyncDialog(self)
         self.apply_firmware_profile("unknown")
         self.refresh_ports()
         self.rx_timer = QTimer(self)
@@ -282,6 +308,8 @@ class MotorHost(QMainWindow):
         clear.clicked.connect(self.console.clear)
         command_layout.addWidget(clear)
         layout.addWidget(self.command_bar)
+        self.serial_controls = (self.connect_button, self.port_combo, refresh, reset_button,
+                                stop_button, self.command_bar, self.tabs.tabBar())
 
     def _command_button(self, text: str, command: str,
                         commissioning: bool = False) -> QPushButton:
@@ -439,6 +467,10 @@ class MotorHost(QMainWindow):
             manage.addWidget(self._command_button(
                 *item, commissioning=item[1] not in passive),
                 index // 5, index % 5)
+        self.sync_button = QPushButton("粘贴参数一键配置…")
+        self.sync_button.setToolTip("连接 RS485 固件，粘贴 motor params active 回显，先预览差异再确认写入。")
+        self.sync_button.clicked.connect(lambda: self.sync_dialog.open_for_board())
+        manage.addWidget(self.sync_button, 1, 3, 1, 2)
         layout.addWidget(group)
         layout.addStretch(1)
         return tab
@@ -452,6 +484,8 @@ class MotorHost(QMainWindow):
             self.port_combo.setCurrentText(selected)
 
     def toggle_connection(self) -> None:
+        if self.dap_programming:
+            return
         if self.serial_port and self.serial_port.is_open:
             self.disconnect()
             return
@@ -475,6 +509,7 @@ class MotorHost(QMainWindow):
         self.send_command("version")
 
     def disconnect(self) -> None:
+        self.dap_version_timer.stop()
         if self.serial_port:
             try:
                 self.serial_port.close()
@@ -494,8 +529,57 @@ class MotorHost(QMainWindow):
         self.set_commissioning_busy(False)
         self.reset_mode_buttons()
 
+    def begin_dap_programming(self) -> None:
+        """Suspend the CLI without closing the serial handle or replaying commands."""
+        self.dap_version_timer.stop()
+        self.dap_programming = True
+        for widget in self.serial_controls:
+            widget.setEnabled(False)
+        if self.serial_port:
+            self.finish_silent_query()
+            self.reply_pending = ""
+            self.active_values.clear()
+            self.active_reply_lines = None
+            # Also cancels queued trace commands and any previous mode state.
+            self.apply_firmware_profile("unknown")
+            self.connection_state.setText(f"{self.serial_port.port} · 烧录中，串口暂停")
+
+    def end_dap_programming(self, success: bool) -> None:
+        self.dap_programming = False
+        for widget in self.serial_controls:
+            widget.setEnabled(True)
+        port = self.serial_port
+        if not port:
+            return
+        try:
+            if not port.is_open:
+                raise serial.SerialException("端口已关闭")
+            # Discard pre-reset replies so they cannot identify the new firmware.
+            port.reset_input_buffer()
+        except (serial.SerialException, OSError) as exc:
+            self.dap_view.log.appendPlainText(f"原串口不可用，请重新连接。{exc}")
+            self.disconnect()
+            return
+        self.connection_state.setText(f"已连接 {port.port}")
+        if success:
+            self.dap_version_attempts = 0
+            self.dap_version_timer.start(450)
+        else:
+            self.dap_view.log.appendPlainText("串口已恢复，目标运行状态未确认。请保持停机并检查烧录日志。")
+
+    def _query_after_dap(self) -> None:
+        if (self.dap_programming or not self.serial_port or not self.serial_port.is_open
+                or self.firmware_type != "unknown"):
+            return
+        if self.dap_version_attempts >= 3:
+            self.dap_view.log.appendPlainText("串口未收到版本应答，请在「参数与诊断」重新查询版本。")
+            return
+        self.dap_version_attempts += 1
+        if self.send_command("version"):
+            self.dap_version_timer.start(900)
+
     def read_serial(self) -> None:
-        if not self.serial_port or not self.serial_port.is_open:
+        if self.dap_programming or not self.serial_port or not self.serial_port.is_open:
             return
         try:
             waiting = self.serial_port.in_waiting
@@ -522,7 +606,13 @@ class MotorHost(QMainWindow):
             self.debug_button.setText("关闭调试" if self.debug_enabled else "打开调试")
         self.append_console(text)
 
-    def send_command(self, command: str) -> bool:
+    def send_command(self, command: str, *, syncing: bool = False) -> bool:
+        if self.dap_programming:
+            return False
+        if self.sync_dialog.isVisible() and not syncing:
+            if command != "motor stop":
+                return False
+            self.sync_dialog.cancel("已请求停止电机")
         if not self.command_supported(command):
             self.append_console(f"[当前固件不支持或尚未识别] {command}\n")
             return False
@@ -536,8 +626,14 @@ class MotorHost(QMainWindow):
             self.append_console("[等待运行命令回显，请勿重复发送]\n")
             return False
         try:
-            self.serial_port.write((command.strip() + "\r\n").encode("ascii"))
+            data = (command.strip() + "\r\n").encode("ascii")
+            written = self.serial_port.write(data)
+            if syncing and written != len(data):
+                return False
         except (serial.SerialException, UnicodeEncodeError) as exc:
+            if syncing:
+                self.append_console(f"[串口发送失败] {exc}\n")
+                return False
             QMessageBox.critical(self, "发送失败", str(exc))
             return False
         if run_mode:
@@ -583,6 +679,9 @@ class MotorHost(QMainWindow):
     def apply_firmware_profile(self, firmware: str, sensor_mode_reported: bool = False) -> None:
         self.firmware_type = firmware
         self.sensor_mode_reported = sensor_mode_reported
+        self.sync_button.setEnabled(firmware == "rs485")
+        if firmware != "rs485" and self.sync_dialog.isVisible():
+            self.sync_dialog.connection_lost()
         self.set_commissioning_busy(False)
         self.firmware_label.setText({"unknown": "固件：未识别", "hall": "固件：Hall",
                                      "rs485": "固件：RS485",
@@ -644,6 +743,7 @@ class MotorHost(QMainWindow):
                         self.parse_active_parameters("\n".join(self.active_reply_lines))
                         self.active_reply_lines = None
             if line.startswith("OK fw="):
+                self.dap_version_timer.stop()
                 fields = dict(token.split("=", 1) for token in line.split() if "=" in token)
                 sensor = fields.get("sensor")
                 reported = sensor in ("hall", "rs485") and fields.get("firmware") != "demo"
@@ -675,6 +775,8 @@ class MotorHost(QMainWindow):
                         "OK fault clear stopped"):
                 self.reset_mode_buttons()
                 self.set_commissioning_busy(False)
+            if line and self.sync_dialog.busy:
+                self.sync_dialog.on_line(line)
         if len(self.reply_pending) > 8192:
             self.reply_pending = ""
 
@@ -759,13 +861,17 @@ class MotorHost(QMainWindow):
             hint += f"；范围 {low}..{high}"
         self.parameter_value.setToolTip(hint)
         self.parameter_name.setToolTip(hint)
+        if self.firmware_type in ("hall", "rs485"):
+            self.parameter_note.setText(hint if name in TUNING_PARAMETERS else
+                                        "编辑候选参数，检查差异后接受，再保存。")
         value = self.active_values.get(name)
         self.parameter_active_value.setText(value if value is not None else "—")
         if value is not None and not self.parameter_value.isModified():
             self.parameter_value.setText(value)
 
     def request_active_parameters(self) -> None:
-        if (self.firmware_type == "unknown" or self.silent_active or self.debug_enabled or
+        if (self.dap_programming or self.sync_dialog.isVisible() or self.firmware_type == "unknown"
+                or self.silent_active or self.debug_enabled or
                 not self.serial_port or not self.serial_port.is_open):
             return
         try:
@@ -801,6 +907,13 @@ class MotorHost(QMainWindow):
                 continue
             for name, part in zip(names, value.split("/")):
                 self.active_values[name] = part
+        # Older builds have the same sensor tag but do not expose these fields.
+        if self.firmware_type in ("hall", "rs485"):
+            names = TUNING_PARAMETERS if self.firmware_type == "rs485" else ("speed_pi_bandwidth_hz",)
+            for name in names:
+                if name in self.active_values and self.parameter_name.findText(name) < 0:
+                    self.parameter_name.addItem(name)
+            self.trace_view.set_dob_available("speed_dob_gain_permille" in self.active_values)
         self.show_current_parameter_value()
 
     def silent_query_timeout(self) -> None:
@@ -822,7 +935,7 @@ class MotorHost(QMainWindow):
             self.send_command("debug 1")
 
     def poll_inertia_status(self) -> None:
-        if self.commissioning_command != "identify inertia":
+        if self.dap_programming or self.commissioning_command != "identify inertia":
             self.commissioning_status_timer.stop()
         elif self.serial_port and self.serial_port.is_open:
             try:

@@ -194,6 +194,10 @@ def channels(logid, detail, firmware='hall'):
             (4, 'Iq反馈', 'A', .001), (5, 'P项', 'A', .001),
             (6, 'I项', 'A', .001), (7, 'PI输出', 'A', .001),
             (8, 'Iq限幅', 'A', .001))]
+    if logid == 25:
+        return [(i, label, 'rpm' if i < 2 else 'A', .001)
+                for i, label in enumerate(('目标转速', '反馈转速', 'Iq指令', 'Iq反馈',
+                                           '扰动估计', 'DOB补偿', '加速前馈', 'PI原值', 'Iq限幅'))]
     if logid == 30:
         return [(i, label, unit, scale) for i, label, unit, scale in (
             (0, 'U占空比', '%', .01), (1, 'V占空比', '%', .01),
@@ -222,8 +226,10 @@ class Frame:
         if len(parts) != 18 or parts[0] != '@T':
             raise ValueError('Invalid telemetry frame')
         nums = tuple(int(v) for v in parts[1:])
-        if nums[0] not in (10, 20, 30, 40) or nums[1] not in (0, 1, 2):
+        if nums[0] not in (10, 20, 25, 30, 40) or nums[1] not in (0, 1, 2):
             raise ValueError('Unsupported telemetry group')
+        if nums[0] == 25 and (nums[1] != 0 or nums[6] != 0):
+            raise ValueError('Unsupported DOB detail or capture')
         if any(not 0 <= v <= 0xffffffff for v in nums[2:6]):
             raise ValueError('Invalid unsigned header')
         if nums[6] not in (0, 1) or any(not -2**31 <= v < 2**31 for v in nums[7:]):
@@ -323,10 +329,19 @@ class TraceView(QWidget):
         self.preview_selection()
 
     def set_firmware(self, firmware):
+        self.set_dob_available(False)
         self.firmware = firmware
         self.reset_connection()
         self.build_plots(self.group.currentData(),
                           self.detail.currentIndex() if self.group.currentData() == 10 else 0)
+
+    def set_dob_available(self, available):
+        index = self.group.findData(25)
+        if available and self.firmware == 'rs485':
+            if index < 0:
+                self.group.insertItem(self.group.findData(30), '25 负载扰动 DOB', 25)
+        elif index >= 0:
+            self.group.removeItem(index)
 
     def preview_selection(self):
         if not self.points:
@@ -476,7 +491,9 @@ class TraceView(QWidget):
         try:
             ident = int(values['logid'])
             detail = int(values.get('detail', 0))
-            if ident not in (10, 20, 30, 40) or detail not in (0, 1, 2):
+            if ident == 25 and detail == 0:
+                self.set_dob_available(True)
+            if self.group.findData(ident) < 0 or detail not in (0, 1, 2):
                 return
             self.group.blockSignals(True)
             self.group.setCurrentIndex(self.group.findData(ident))
@@ -493,6 +510,8 @@ class TraceView(QWidget):
             return
 
     def add_frame(self, frame):
+        if frame.logid == 25 and self.firmware != 'rs485':
+            raise ValueError('DOB telemetry requires RS485 firmware')
         key = (frame.logid, frame.detail, frame.capture)
         if self.key != key or (self.last_us is not None and frame.seq == 0):
             self.points.clear()
@@ -516,11 +535,12 @@ class TraceView(QWidget):
         self.rows.append((self.elapsed, frame))
         self.dirty = True
         flags = frame.flags
+        dob_status = f'DOB有效={bool(flags & 512)} ' if frame.logid == 25 else ''
         self.status.setText(f'ID={frame.logid} 序号={frame.seq} 固件丢帧={frame.drops} 序号缺口={self.lost_frames} '
             f'解析错误={self.bad_frames} 抓取={bool(frame.capture)} 电流环运行={bool(flags & 1)} '
             f'PWM={bool(flags & 4)} 限压={bool(flags & 2)} '
             f'限流={bool(flags & 64)} 速度有效={bool(flags & 32)} 位置有效={bool(flags & 128)} '
-            f'采集时间={self.elapsed:.1f}s 保存最近 {len(self.rows)} / {HISTORY_POINTS} 点')
+            f'{dob_status}采集时间={self.elapsed:.1f}s 保存最近 {len(self.rows)} / {HISTORY_POINTS} 点')
 
     def build_plots(self, logid, detail):
         self.series = []
@@ -531,6 +551,7 @@ class TraceView(QWidget):
         self.note.setText({
             10: '电流为物理D/Q轴方向；实时流观察趋势，高速抓取按16 kHz采样，128点约8 ms。',
             20: '速度与Iq均为逻辑方向；PI输出与最终Iq指令之间还可能存在启动斜率限制。',
+            25: '扰动估计为等效 Iq，DOB 补偿为参与合成的电流。增益为 0 时只观测。勾选 PI 原值和 Iq 限幅可查看输出余量。',
             30: '占空比为本周期写入、下一PWM更新点生效的预装载值；电流为本周期采样，Ic为重构值。',
             40: 'C=逻辑Iq，V=逻辑机械转速，P=选择40组后的Hall相对位置；当前分辨率15°，非绝对位置。',
         }[logid])
@@ -575,7 +596,7 @@ class TraceView(QWidget):
                 chart.setBackgroundRoundness(0)
                 chart.setMargins(QMargins(6, 6, 6, 6))
                 chart.setTitle({10: '电流总览' if detail == 0 else ('D轴PI' if detail == 1 else 'Q轴PI'),
-                                20: '速度环', 30: '占空比与相电流', 40: 'CVP'}[logid])
+                                20: '速度环', 25: '负载扰动与电流补偿', 30: '占空比与相电流', 40: 'CVP'}[logid])
                 chart.legend().hide()
                 x, y = make_axis(), make_axis()
                 x.setTitleText('采样时间 (s)')
@@ -597,7 +618,9 @@ class TraceView(QWidget):
             series.attachAxis(y)
             check = QCheckBox(label)
             check.setStyleSheet(f'color:{series.color().name()};')
-            check.setChecked(True)
+            # Keep the full-scale limit and overlapping PI trace optional for small disturbances.
+            check.setChecked(logid != 25 or index not in (7, 8))
+            series.setVisible(check.isChecked())
             check.toggled.connect(series.setVisible)
             check.toggled.connect(lambda _v: setattr(self, 'dirty', True))
             self.legend.addWidget(check)
@@ -632,6 +655,8 @@ class TraceView(QWidget):
                     valid = bool(f.flags & 32)
                 if f.logid == 20 and index == 4:
                     valid = bool(f.flags & 1)
+                if f.logid == 25 and index in (1, 3, 4):
+                    valid = bool(f.flags & {1: 32, 3: 1, 4: 512}[index])
                 if f.logid == 40:
                     valid = bool(f.flags & {0: 1, 1: 32, 2: 128}.get(index, 0xffffffff))
                 if f.logid == 30 and index in (3, 4, 5):

@@ -25,7 +25,7 @@
 /* 电机能力、控制限幅与保护参数，单位均为mA。 */
 #define MOTOR_CURRENT_COMMAND_MAX_MA           65900L
 #define MOTOR_SOFTWARE_OVERCURRENT_MA          65900L
-#define MOTOR_SOFTWARE_OVERCURRENT_SAMPLES        30000U /* ADC window: 1875 ms @16 kHz */
+#define MOTOR_SOFTWARE_OVERCURRENT_SAMPLES        28800U /* ADC window: 1800 ms @16 kHz */
 #define MOTOR_ADC_OVERCURRENT_DELTA_COUNTS \
   ((MOTOR_SOFTWARE_OVERCURRENT_MA * 1ULL * MOTOR_ADC_FULL_SCALE_COUNTS * \
     MOTOR_CURRENT_SHUNT_UOHM * MOTOR_CURRENT_CSA_GAIN) / \
@@ -37,8 +37,8 @@
 /* FOC定点标幺基准独立于指令限幅；128 A对应Q15的1.0，1 A正好对应256。 */
 #define MOTOR_CURRENT_Q15_BASE_MA             128000L
 
-/* 电机本体参数：4对极，机械转速=rpm=(电频率Hz×60)/极对数。 */
-#define MOTOR_POLE_PAIRS                           4U
+/* 机械转速 rpm = 电频率 Hz × 60 / 极对数。 */
+#define MOTOR_POLE_PAIRS                           5U
 /* 设备逻辑方向默认与当前电气正方向一致；1表示逻辑方向反转。 */
 #define MOTOR_DIRECTION_INVERTED                   1U
 /* 反向中低速闭环已完成上板验证；在线跨零换向和高速性能仍不在开放范围。 */
@@ -70,10 +70,10 @@
 #define MOTOR_HALL_EDGE_ANGLE_STATE_4_U16         61437U
 #define MOTOR_HALL_EDGE_ANGLE_STATE_5_U16          6369U
 #define MOTOR_HALL_EDGE_ANGLE_STATE_6_U16         49271U
-/* 由35 Hz闭环平均Vd/Vq=-2910/3333 mV计算，补偿开环标定引入的41.1度超前角。 */
-#define MOTOR_HALL_ROTOR_ANGLE_OFFSET_U16            448U
+/* Hall 偏移与上面的六状态表、RS485 编码器零位独立。 */
+#define MOTOR_HALL_ROTOR_ANGLE_OFFSET_U16          65509U
 /* Residual Park delay. Saved hall_delay_us overrides the default. */
-#define MOTOR_HALL_DYNAMIC_COMPENSATION_DELAY_US      10U
+#define MOTOR_HALL_DYNAMIC_COMPENSATION_DELAY_US      75U
 #define MOTOR_HALL_VOLTAGE_ADVANCE_Q16            32768L /* 0.5 PWM period */
 #define MOTOR_HALL_DYNAMIC_COMPENSATION_MAXIMUM_U16 5461U /* 30度电角 */
 #define MOTOR_HALL_SIGNAL_TIMEOUT_MS               1000U
@@ -87,9 +87,8 @@
 /* Hall机械转速反馈：1 kHz更新，IIR滤波系数为1/8。 */
 #define MOTOR_SPEED_FEEDBACK_TIMEOUT_MS             1000U
 
-/* 速度外环固定以1 kHz执行；PI输出为现有电流环的Iq指令。 */
+/* 速度 PI 的 Ki 以 1 kHz 为基准，编码器模式按实际更新频率折算。 */
 #define MOTOR_SPEED_LOOP_FREQUENCY_HZ                1000U
-#define MOTOR_SPEED_PI_TUNING_BANDWIDTH_HZ              10U
 #define MOTOR_SPEED_PI_TUNING_ZERO_RATIO                 8U
 #define MOTOR_SPEED_ENCODER_DIVIDER                     4U
 #define MOTOR_SPEED_PI_TRACKING_GAIN_Q15               819U
@@ -98,10 +97,9 @@
 #define MOTOR_SPEED_ACCEL_FF_GAIN_STEP_Q15                4U
 #define MOTOR_SPEED_ACCEL_FF_FILTER_Q15                4763U
 #define MOTOR_SPEED_ACCEL_FF_LIMIT_MA                24000L
-/* 静止即以Iq=0启动电流环(Hall扇区角)，速度PI全程直接输出Iq。
- * 默认增益采用已确认的4800/64。 */
-#define MOTOR_SPEED_PI_KP_Q20                         4800L
-#define MOTOR_SPEED_PI_KI_Q20                           64L
+/* 实测增益。仅显式执行 calculate speed_pi 时按设计带宽重新计算。 */
+#define MOTOR_SPEED_PI_KP_Q20                        97733L
+#define MOTOR_SPEED_PI_KI_Q20                          400L
 /* Legacy Flash parameter defaults only; speed-loop stall shutdown is removed. */
 #define MOTOR_SPEED_STALL_SPEED_RPM                     30U
 #define MOTOR_SPEED_STALL_TIME_MS                     1000U
@@ -111,7 +109,8 @@
 #error "default speed current exceeds configurable limit"
 #endif
 #define MOTOR_SPEED_CONTROL_MAXIMUM_SPEED_RPM         4000L
-#define MOTOR_SPEED_CONTROL_ACCELERATION_RPM_PER_S   30000U /* 30 rpm/ms */
+#define MOTOR_SPEED_CONTROL_ACCELERATION_RPM_PER_S  200000U
+#define MOTOR_SPEED_CONTROL_DECELERATION_RPM_PER_S   90000U
 /* 速度闭环保护阈值：当前仅支持正向Hall角度标定。 */
 #define MOTOR_SPEED_OVERSPEED_RPM                      4400U
 
@@ -143,15 +142,15 @@
 #define MOTOR_INDUCTANCE_IDENT_MEASURE_SAMPLES      16000U /* 1 s @16 kHz */
 #define MOTOR_INDUCTANCE_IDENT_ABORT_CURRENT_MA     10000L
 
-/* Board active defaults: Rs=86 mOhm, Ld=71 uH, Lq=60 uH; 2000 Hz PI @16 kHz. */
-#define MOTOR_PHASE_RESISTANCE_MOHM                   86U
-#define MOTOR_DIRECT_INDUCTANCE_UH                    71U
-#define MOTOR_QUADRATURE_INDUCTANCE_UH                60U
-#define MOTOR_FLUX_LINKAGE_UWB                      19494U
-#define MOTOR_CURRENT_LOOP_BANDWIDTH_HZ               2000U
-#define MOTOR_CURRENT_PI_D_KP_Q15                   29236L
-#define MOTOR_CURRENT_PI_Q_KP_Q15                   24706L
-#define MOTOR_CURRENT_PI_KI_Q15                      2213L
+/* Measured motor parameters and 300 Hz current PI at 16 kHz. */
+#define MOTOR_PHASE_RESISTANCE_MOHM                   75U
+#define MOTOR_DIRECT_INDUCTANCE_UH                    94U
+#define MOTOR_QUADRATURE_INDUCTANCE_UH                74U
+#define MOTOR_FLUX_LINKAGE_UWB                       4518U
+#define MOTOR_CURRENT_LOOP_BANDWIDTH_HZ                300U
+#define MOTOR_CURRENT_PI_D_KP_Q15                    5806L
+#define MOTOR_CURRENT_PI_Q_KP_Q15                    4571L
+#define MOTOR_CURRENT_PI_KI_Q15                       290L
 #define MOTOR_CURRENT_PI_OUTPUT_LIMIT_MV             4800L
 /* 正式电流环放开到整数百分比下的线性SVPWM上限；理论边界为Vbus/sqrt(3)=57.735%。 */
 #define MOTOR_CURRENT_CONTROL_VOLTAGE_LIMIT_PERCENT    57U
@@ -172,8 +171,7 @@
  * step started rotating the forced field before Iq had built up. */
 #define MOTOR_CURRENT_STARTUP_INITIAL_FREQUENCY_MILLIHZ  200L
 #define MOTOR_CURRENT_STARTUP_HANDOVER_FREQUENCY_MILLIHZ 12000L
-/* Four electrical hertz is 60 mechanical rpm with four pole pairs.  This
- * permits low-speed commands to hand over without first overshooting 120 rpm. */
+/* Four electrical hertz corresponds to 48 mechanical rpm at five pole pairs. */
 #define MOTOR_CURRENT_STARTUP_MINIMUM_HALL_FREQUENCY_MILLIHZ 4000U
 #define MOTOR_CURRENT_STARTUP_FREQUENCY_RAMP_MILLIHZ_PER_MS 20L
 #define MOTOR_CURRENT_STARTUP_CURRENT_RAMP_MA_PER_MS     600L

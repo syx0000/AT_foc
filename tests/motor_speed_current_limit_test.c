@@ -1,4 +1,9 @@
 /* Exercise the actual controller with host current-loop/feedback stand-ins. */
+/* These legacy scenarios exercise the 1 kHz Hall controller even when
+ * the application is built for RS485. The encoder path has its own tests. */
+#include "motor_board_config.h"
+#undef MOTOR_POS_SENSOR_TYPE
+#define MOTOR_POS_SENSOR_TYPE MOTOR_POS_SENSOR_HALL
 #include "../project/foc/foc_app/motor_speed_control.c"
 #include "motor_flying_seed.h"
 static motor_current_control_status_t test_current;
@@ -12,7 +17,7 @@ static int32_t irq_saw_target;
 static void test_pending_systick(void) {
   irq_saw_ready=motor_speed_startup_slew_active;
   irq_saw_target=motor_speed_control_status.target_speed_millirpm;
-  motor_speed_control_process_1khz();
+  motor_speed_control_process();
 }
 bool motor_speed_feedback_standstill_confirmed(void) { return test_standstill; }
 bool motor_parameter_active_read(motor_parameter_t *p)
@@ -21,6 +26,7 @@ bool motor_current_control_status_read(motor_current_control_status_t *s)
 { *s = test_current; return true; }
 bool motor_current_control_command_set(const motor_current_control_command_t *c)
 { test_current.command = *c; return true; }
+bool motor_current_control_is_running(void) { return test_current.state == MOTOR_CURRENT_CONTROL_RUNNING; }
 void motor_current_control_stop(void) { ++test_stops; }
 bool motor_speed_feedback_read(motor_speed_feedback_t *s)
 { s->valid = test_speed_valid; s->filtered_speed_millirpm = test_speed; s->raw_speed_millirpm = test_speed; return true; }
@@ -36,6 +42,7 @@ void *memset(void *d, int c, unsigned long long n)
 int main(void)
 {
   int32_t seed;
+  motor_speed_control_config.current_limit_ma = MOTOR_SPEED_CONTROL_CURRENT_LIMIT_MA;
   CHECK(motor_flying_seed_mv(19494,20000,1,13680,&seed) && seed==2449);
   CHECK(motor_flying_seed_mv(19494,20000,-1,13680,&seed) && seed==-2449);
   CHECK(motor_flying_seed_mv(1000000,1000000,1,13680,&seed) && seed==13680);
@@ -58,7 +65,7 @@ int main(void)
   motor_speed_control_config.acceleration_rpm_per_s = 3000;
   motor_speed_control_config.maximum_speed_rpm = 4000;
   motor_speed_control_config.deceleration_rpm_per_s = 1000;
-  for (unsigned i=0; i<1500; ++i) motor_speed_control_process_1khz();
+  for (unsigned i=0; i<1500; ++i) motor_speed_control_process();
   CHECK(test_stops == 0 && test_current.command.quadrature_reference_ma == 0);
   CHECK(motor_speed_control_status.state == MOTOR_SPEED_CONTROL_RUNNING);
   CHECK(motor_speed_control_current_limit_set(5000));
@@ -66,15 +73,15 @@ int main(void)
   motor_speed_ramp.current = motor_speed_ramp.target = 100000;
   motor_speed_control_status.target_speed_millirpm = 100000;
   motor_speed_run_direction = 1;
-  motor_speed_control_process_1khz();
+  motor_speed_control_process();
   CHECK(test_current.command.quadrature_reference_ma > 0);
-  for (unsigned i=0; i<2000; ++i) motor_speed_control_process_1khz();
+  for (unsigned i=0; i<2000; ++i) motor_speed_control_process();
   CHECK(test_stops == 0 && motor_speed_control_status.state == MOTOR_SPEED_CONTROL_RUNNING);
   CHECK(test_current.command.quadrature_reference_ma == 5000);
   motor_speed_ramp.current = motor_speed_ramp.target = -100000;
   motor_speed_control_status.target_speed_millirpm = -100000;
   motor_speed_run_direction = -1;
-  for (unsigned i=0; i<2000; ++i) motor_speed_control_process_1khz();
+  for (unsigned i=0; i<2000; ++i) motor_speed_control_process();
   CHECK(test_stops == 0 && motor_speed_control_status.state == MOTOR_SPEED_CONTROL_RUNNING);
   CHECK(test_current.command.quadrature_reference_ma == -5000);
   CHECK(motor_speed_control_current_limit_set(0));
@@ -89,71 +96,71 @@ int main(void)
   motor_speed_ramp.current=100000;
   motor_speed_control_status.target_speed_millirpm=-100000;
   test_speed=100000;
-  motor_speed_control_process_1khz();
+  motor_speed_control_process();
   CHECK(motor_speed_ramp.current==99000); /* deceleration 1 rpm/ms */
-  for(unsigned i=0;i<200;i++) motor_speed_control_process_1khz();
+  for(unsigned i=0;i<200;i++) motor_speed_control_process();
   CHECK(motor_speed_ramp.current==0 && motor_speed_run_direction==1);
   test_speed=0;
   for(unsigned i=0;i<99;i++) {
     CHECK(motor_speed_control_target_set(-100000)); /* repeated CAN target */
-    motor_speed_control_process_1khz();
+    motor_speed_control_process();
     CHECK(motor_speed_ramp.current==0);
   }
-  test_speed=31000; motor_speed_control_process_1khz();
-  CHECK(motor_speed_reverse_zero_ms==0);
+  test_speed=31000; motor_speed_control_process();
+  CHECK(motor_speed_reverse_zero_ticks==0);
   test_speed=0;
-  for(unsigned i=0;i<100;i++) motor_speed_control_process_1khz();
+  for(unsigned i=0;i<100;i++) motor_speed_control_process();
   CHECK(motor_speed_run_direction==-1 && motor_speed_ramp.current==0); /* zero limit holds reference */
   CHECK(test_stops==0);
   CHECK(motor_speed_control_current_limit_set(5000));
   motor_speed_startup_slew_active=true;
-  motor_speed_startup_stable_ms=0;
+  motor_speed_startup_stable_ticks=0;
   motor_speed_control_status.quadrature_current_command_ma=0;
   motor_speed_run_direction=1;
   motor_speed_ramp.current=motor_speed_ramp.target=100000;
   motor_speed_control_status.target_speed_millirpm=100000;
   motor_speed_controller.integral_ma=0;
   test_speed=0;
-  motor_speed_control_process_1khz();
+  motor_speed_control_process();
   CHECK(test_current.command.quadrature_reference_ma==10);
   CHECK(motor_speed_controller.integral_ma==0);
-  for(unsigned i=0;i<499;i++) motor_speed_control_process_1khz();
+  for(unsigned i=0;i<499;i++) motor_speed_control_process();
   CHECK(test_current.command.quadrature_reference_ma==5000);
   CHECK(motor_speed_startup_slew_active); /* blocked: no premature exit */
   CHECK(motor_speed_control_current_limit_set(100));
   CHECK(test_current.command.quadrature_reference_ma==100);
   CHECK(motor_speed_control_current_limit_set(0));
   CHECK(test_current.command.quadrature_reference_ma==0);
-  motor_speed_control_process_1khz();
+  motor_speed_control_process();
   CHECK(test_current.command.quadrature_reference_ma==0);
   CHECK(motor_speed_control_current_limit_set(5000));
   motor_speed_run_direction=-1;
   motor_speed_ramp.current=motor_speed_ramp.target=-100000;
   motor_speed_control_status.target_speed_millirpm=-100000;
-  motor_speed_control_process_1khz();
+  motor_speed_control_process();
   CHECK(test_current.command.quadrature_reference_ma==-10);
   test_speed=-100000;
-  for(unsigned i=0;i<101;i++) motor_speed_control_process_1khz();
+  for(unsigned i=0;i<101;i++) motor_speed_control_process();
   CHECK(!motor_speed_startup_slew_active);
   /* After smoothing has exited, zero-current recovery must rearm it. */
   CHECK(motor_speed_control_current_limit_set(0));
   test_speed=0;
   CHECK(motor_speed_control_current_limit_set(5000));
   CHECK(motor_speed_startup_slew_active);
-  motor_speed_control_process_1khz();
+  motor_speed_control_process();
   CHECK(test_current.command.quadrature_reference_ma==-10);
   CHECK(motor_speed_control_current_limit_set(0));
   CHECK(motor_speed_control_current_limit_set(5000));
   test_iq_slew=1500;
-  for(unsigned i=0;i<1000;i++) motor_speed_control_process_1khz();
+  for(unsigned i=0;i<1000;i++) motor_speed_control_process();
   CHECK(test_current.command.quadrature_reference_ma==-1500);
   motor_speed_control_status.target_speed_millirpm=100000;
   motor_speed_ramp.current=0;
   test_speed_valid=false;
-  for(unsigned i=0;i<150;i++) motor_speed_control_process_1khz();
-  CHECK(motor_speed_run_direction==-1 && motor_speed_reverse_zero_ms==0);
+  for(unsigned i=0;i<150;i++) motor_speed_control_process();
+  CHECK(motor_speed_run_direction==-1 && motor_speed_reverse_zero_ticks==0);
   test_standstill=true;
-  for(unsigned i=0;i<100;i++) motor_speed_control_process_1khz();
+  for(unsigned i=0;i<100;i++) motor_speed_control_process();
   CHECK(motor_speed_run_direction==1);
   test_speed_valid=true; test_speed=0;
   motor_speed_control_status.target_speed_millirpm=100000;
@@ -164,7 +171,7 @@ int main(void)
   test_current.command.quadrature_reference_ma=500;
   motor_speed_startup_slew_active=false;
   CHECK(motor_speed_control_current_limit_set(5000));
-  motor_speed_control_process_1khz();
+  motor_speed_control_process();
   CHECK(test_current.command.quadrature_reference_ma==510);
   motor_speed_control_stop();
   CHECK(!motor_speed_startup_slew_active &&
@@ -173,7 +180,7 @@ int main(void)
   CHECK(motor_speed_control_start(100000,0));
   CHECK(motor_speed_run_direction==-1);
   CHECK(motor_speed_ramp.current==-100000);
-  motor_speed_control_process_1khz();
+  motor_speed_control_process();
   CHECK(motor_speed_ramp.current==-99000); /* opposite coast decelerates first */
   motor_speed_control_stop();
   test_speed=100000; test_speed_valid=true; test_iq_slew=10000;
@@ -204,14 +211,14 @@ int main(void)
   motor_speed_control_status.target_speed_millirpm=1000000;
   motor_speed_control_status.quadrature_current_command_ma=5000;
   test_speed=0;
-  motor_speed_control_process_1khz();
+  motor_speed_control_process();
   CHECK(motor_speed_ramp.current==100000); /* blocked and limited: hold target */
   test_speed=99000;
-  motor_speed_control_process_1khz();
+  motor_speed_control_process();
   CHECK(motor_speed_ramp.current==130000); /* feedback caught up: resume */
   motor_speed_control_status.target_speed_millirpm=50000;
   test_speed=0;
-  motor_speed_control_process_1khz();
+  motor_speed_control_process();
   CHECK(motor_speed_ramp.current==100000); /* deceleration is never frozen */
   return 0;
 }

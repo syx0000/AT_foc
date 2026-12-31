@@ -16,7 +16,7 @@
 #include "motor_pwm_port.h"
 
 #define MOTOR_PARAMETER_STORAGE_MAGIC          0x4D50524DU
-#define MOTOR_PARAMETER_STORAGE_FORMAT_VERSION 9U
+#define MOTOR_PARAMETER_STORAGE_FORMAT_VERSION 10U
 /* v2不含速度上限/加速度，v3不含速度Iq限幅，v4不含新增调试参数；均为前缀。 */
 #define MOTOR_PARAMETER_STORAGE_V2_LENGTH  \
   offsetof(motor_parameter_t, speed_maximum_rpm)
@@ -107,6 +107,11 @@ static bool motor_parameter_storage_slot_read(
   {
     if (length != offsetof(motor_parameter_t, speed_inertia_nkg_m2)) return false;
   }
+  else if (version == 9U)
+  {
+    /* Keep the tuned PI and inertia. New DOB defaults to observation only. */
+    if (length != offsetof(motor_parameter_t, speed_pi_bandwidth_hz)) return false;
+  }
   else return false;
   if ((record->magic != MOTOR_PARAMETER_STORAGE_MAGIC) ||
       ((length % 4U) != 0U)) return false;
@@ -116,8 +121,15 @@ static bool motor_parameter_storage_slot_read(
   if ((marker != MOTOR_PARAMETER_STORAGE_COMMIT_MARKER) ||
       (flash_port_crc32(raw, header_length + length) != crc)) return false;
 
-  /* 缺失字段补编译默认值，再整体校验。 */
+  /* v2..v9 按旧版缺省值补齐，避免升级后在未整定的旧电机上启用补偿或加快斜坡。
+   * 随后复制原记录的完整前缀，已保存的参数始终优先。 */
   motor_parameter_defaults_build(&record->parameter);
+  record->parameter.speed_acceleration_rpm_per_s = 30000U;
+  record->parameter.speed_deceleration_rpm_per_s = 30000U;
+  record->parameter.speed_startup_iq_slew_ma_s = 200000U;
+  record->parameter.speed_inertia_nkg_m2 = 0U;
+  record->parameter.speed_dob_gain_permille = 0U;
+  record->parameter.speed_dob_limit_ma = 1000U;
   (void)memcpy(&record->parameter, &raw[header_length], length);
   /* v7 stored the encoder zero in mechanical-angle units in the same slot. */
   if (version == 7U)

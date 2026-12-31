@@ -27,6 +27,7 @@ typedef struct
   uint16_t mechanical_angle_u16;        /**< 单圈机械角度，U16一周制。 */
   int32_t mechanical_speed_millirpm;    /**< 有符号物理机械转速，单位0.001 rpm。 */
   uint32_t electrical_frequency_millihz;/**< 电频率绝对值，单位mHz。 */
+  uint32_t speed_window_cycles; /* Encoder displacement window (speed snapshot only). */
   uint32_t timestamp_cycles;            /**< 最近一次反馈事件的周期时间戳。 */
   uint32_t update_count;                /**< 新速度测量累计次数。 */
   uint8_t source_state;                 /**< 反馈源原始状态；Hall为1..6。 */

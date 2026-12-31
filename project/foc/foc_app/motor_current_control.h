@@ -137,6 +137,8 @@ void motor_current_control_stop(void);
 void motor_current_control_fast_process(void);
 bool motor_current_control_is_running(void);
 bool motor_current_control_direct_reference_read(int32_t *reference_ma);
+/* Average measured physical Iq over a recent encoder window. */
+bool motor_current_control_iq_mean_read(uint32_t window_us, uint32_t lag_us, int32_t *mean_ma);
 
 /**
  * @brief 原子读取控制状态。

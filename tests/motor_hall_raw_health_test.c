@@ -1,4 +1,8 @@
 #include <string.h>
+/* Exercise Hall input health even when the firmware target uses RS485. */
+#include "motor_board_config.h"
+#undef MOTOR_POS_SENSOR_TYPE
+#define MOTOR_POS_SENSOR_TYPE MOTOR_POS_SENSOR_HALL
 #include "../project/foc/foc_app/motor_rotor_feedback.c"
 static motor_hall_sample_t h;
 static motor_hall_angle_estimator_t e;

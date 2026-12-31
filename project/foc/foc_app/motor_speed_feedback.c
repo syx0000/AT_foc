@@ -96,7 +96,7 @@ void motor_speed_feedback_init(void)
 
 void motor_speed_feedback_process(void)
 {
-  motor_rotor_feedback_t rotor_feedback;
+  motor_rotor_feedback_t rotor_feedback = {0};
   int32_t raw_speed_millirpm;
   bool direction_inverted;
   int8_t logical_direction;
@@ -143,6 +143,8 @@ void motor_speed_feedback_process(void)
     motor_speed_feedback.filtered_speed_millirpm = raw_speed_millirpm;
   }
 
+  motor_speed_feedback.timestamp_cycles = rotor_feedback.timestamp_cycles;
+  motor_speed_feedback.window_cycles = rotor_feedback.speed_window_cycles;
   motor_speed_feedback.raw_speed_millirpm = raw_speed_millirpm;
   motor_speed_feedback.electrical_frequency_millihz =
     rotor_feedback.electrical_frequency_millihz;

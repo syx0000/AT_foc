@@ -4,13 +4,13 @@
  * @author  随永祥
  * @date    2026-10-24
  * @version 1.0
- * @details 协议与demo一致（标准帧，ID=MOTOR_CAN_NODE_ID）：
+ * @details 标准帧，ID 使用当前 can_node_id。
  *          接收 0x00(DLC1)        查询，回送一组反馈；
  *               0x02 int32(BE)    目标转速，单位0.25 rpm，0为停机；
- *               0x14 uint16(BE)   速度环Iq限幅，单位10 mA。
+ *               0x14 uint16(BE)   速度环Iq限幅，单位10 mA RMS。
  *          发送 [0]=0,[1]=0x00 uint16 故障码（motor_fault_code_t）；
  *               [0]=0,[1]=0x01 int32  转速，单位0.25 rpm；
- *               [0]=0,[1]=0x05 uint16 |Iq|，单位10 mA。
+ *               [0]=0,[1]=0x05 uint16 |Iq|，仍按峰值上报，单位10 mA。
  *          指令均在主循环执行，与CLI共用motor_control状态机和安全检查。
  */
 
@@ -76,6 +76,15 @@ static uint32_t motor_can_be32(const uint8_t *data)
 {
   return ((uint32_t)data[0] << 24) | ((uint32_t)data[1] << 16) |
          ((uint32_t)data[2] << 8) | (uint32_t)data[3];
+}
+
+/* 幅值不变 Clarke/Park：Id = 0 时，正弦相电流 RMS × √2 = |Iq|。
+ * √2 用 Q30 表示，向下取整到 mA，峰值上限由速度环统一处理。 */
+static int32_t motor_can_iq_limit_peak_ma(uint16_t rms_10ma)
+{
+  const uint32_t sqrt2_q30 = 1518500250U;
+  const uint32_t rms_ma = (uint32_t)rms_10ma * 10U;
+  return (int32_t)(((uint64_t)rms_ma * sqrt2_q30) >> 30);
 }
 
 /**
@@ -144,8 +153,8 @@ static bool motor_can_command_apply(const can_rxbuf_type *rx)
   }
   if ((rx->data_length == CAN_DLC_BYTES_3) && (rx->data[0] == 0x14U))
   {
-    raw = ((uint32_t)rx->data[1] << 8) | (uint32_t)rx->data[2];
-    return motor_speed_control_current_limit_set((int32_t)(raw * 10U));
+    const uint16_t rms_10ma = ((uint16_t)rx->data[1] << 8) | rx->data[2];
+    return motor_speed_control_current_limit_set(motor_can_iq_limit_peak_ma(rms_10ma));
   }
   return false;
 }

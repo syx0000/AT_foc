@@ -26,7 +26,7 @@ typedef struct
   int16_t phase_b_q15;         /**< 以128 A为1.0的B相Q15电流。 */
   int16_t phase_c_q15;         /**< 以128 A为1.0的C相Q15电流。 */
   uint32_t sample_count;       /**< 零偏生效后的累计采样次数。 */
-  uint32_t overcurrent_count;  /**< 当前连续超过55 A的样本数。 */
+  uint32_t overcurrent_count;  /**< PWM 输出期间连续越过 ADC 电流窗口的样本数。 */
   bool overcurrent_fault;      /**< 软件过流故障锁存标志。 */
   int32_t overcurrent_trip_phase_a_ma; /**< 首次触发软件过流时的A相电流。 */
   int32_t overcurrent_trip_phase_b_ma; /**< 首次触发软件过流时的B相电流。 */
@@ -55,7 +55,7 @@ bool motor_current_sample_offsets_set(
  * @brief 处理一次16 kHz快速ADC采样并确认ADC窗口过流。
  * @param sample 本次SOA、SOB快速ADC原始采样，不允许为空。
  * @param monitor_overcurrent ADC1或ADC2在本周期出现窗口越界。
- * @return true仅表示本次首次触发55 A窗口连续30周期过流；其余返回false。
+ * @return 仅在连续越窗达到 MOTOR_SOFTWARE_OVERCURRENT_SAMPLES 并首次锁存时返回 true。
  * @details 零偏未生效时不计算。生成三相mA及Q15电流，C相按
  *          Ic=-(Ia+Ib)重构；窗口未越界或PWM关闭时立即清零确认计数。
  */

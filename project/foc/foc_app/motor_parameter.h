@@ -13,6 +13,7 @@
 #include <stdint.h>
 
 #define MOTOR_PARAMETER_HALL_STATE_COUNT 8U
+#define MOTOR_PARAMETER_SPEED_RAMP_MAX_RPM_PER_S 1000000U
 
 #define MOTOR_PARAMETER_DEBUG_FIELDS(X) \
   X(STARTUP_ALIGN_MA, startup_align_ma, (MOTOR_CURRENT_STARTUP_ALIGNMENT_CURRENT_MA), 1U, 24999U) \
@@ -35,9 +36,13 @@
   X(STALL_SPEED_RPM, stall_speed_rpm, (MOTOR_SPEED_STALL_SPEED_RPM), 1U, 500U) \
   X(STALL_TIME_MS, stall_time_ms, (MOTOR_SPEED_STALL_TIME_MS), 100U, 10000U) \
   X(CAN_NODE_ID, can_node_id, (MOTOR_CAN_NODE_ID), 1U, 127U) \
-  X(SPEED_DECELERATION_RPM_PER_S, speed_deceleration_rpm_per_s, (30000U), 1U, 1000000U) \
-  X(SPEED_STARTUP_IQ_SLEW_MA_S, speed_startup_iq_slew_ma_s, (200000U), 1000U, 1000000U) \
-  X(SPEED_INERTIA_NKG_M2, speed_inertia_nkg_m2, 0U, 0U, INT32_MAX)
+  X(SPEED_DECELERATION_RPM_PER_S, speed_deceleration_rpm_per_s, MOTOR_SPEED_CONTROL_DECELERATION_RPM_PER_S, 1U, MOTOR_PARAMETER_SPEED_RAMP_MAX_RPM_PER_S) \
+  X(SPEED_STARTUP_IQ_SLEW_MA_S, speed_startup_iq_slew_ma_s, 1000000U, 1000U, 1000000U) \
+  X(SPEED_INERTIA_NKG_M2, speed_inertia_nkg_m2, 600000U, 0U, INT32_MAX) \
+  X(SPEED_PI_BANDWIDTH_HZ, speed_pi_bandwidth_hz, 8U, 1U, 30U) \
+  X(SPEED_DOB_GAIN_PERMILLE, speed_dob_gain_permille, 500U, 0U, 500U) \
+  X(SPEED_DOB_BANDWIDTH_HZ, speed_dob_bandwidth_hz, 20U, 1U, 50U) \
+  X(SPEED_DOB_LIMIT_MA, speed_dob_limit_ma, 5000U, 0U, 10000U)
 
 typedef enum
 {

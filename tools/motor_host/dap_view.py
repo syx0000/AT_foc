@@ -19,6 +19,7 @@ class DapJob(QThread):
     def __init__(self, args=None):
         super().__init__()
         self.args = args
+        self.succeeded = False
 
     def run(self):
         try:
@@ -29,6 +30,7 @@ class DapJob(QThread):
                                   "未发现 CMSIS-DAP，请检查 USB 连接和驱动")
             else:
                 dap_flash.flash(*self.args, self.message.emit, self.progress.emit)
+                self.succeeded = True
                 self.message.emit("烧录成功，读回校验通过，已复位。")
         except Exception as exc:
             self.message.emit(f"操作失败：{exc or type(exc).__name__}")
@@ -55,9 +57,9 @@ class DapView(QWidget):
         row.addWidget(refresh)
         form.addRow("探针", row)
         self.speed = QComboBox()
-        for khz in (100, 500, 1000, 2000, 4000):
-            self.speed.addItem(f"{khz} kHz", khz * 1000)
-        self.speed.setCurrentIndex(2)
+        for hz in dap_flash.SWD_CLOCKS_HZ:
+            self.speed.addItem(dap_flash.clock_label(hz), hz)
+        self.speed.setCurrentIndex(self.speed.findData(10_000_000))
         form.addRow("SWD 时钟", self.speed)
         self.path = QLineEdit(self.settings.value("dap/hex", ""))
         self.path.setPlaceholderText("选择 Intel HEX 固件")
@@ -68,6 +70,7 @@ class DapView(QWidget):
         row.addWidget(browse)
         form.addRow("固件", row)
         start = QPushButton("烧录并校验")
+        start.setToolTip("可保持串口连接。烧录期间暂停发送串口命令，校验通过后复位运行。")
         start.clicked.connect(self.start)
         form.addRow("", start)
         self.progress = QProgressBar()
@@ -94,6 +97,8 @@ class DapView(QWidget):
             self.settings.setValue("dap/hex", path)
 
     def scan(self):
+        if self.busy:
+            return
         self.probe.clear()
         self.launch(DapJob())
 
@@ -104,12 +109,22 @@ class DapView(QWidget):
         if len(found) != 1:
             self.probe.setPlaceholderText("请选择探针" if found else "请刷新探针")
 
-    def start(self):
+    def _can_program(self):
+        if self.busy:
+            return False
         if not self.probe.currentData():
             QMessageBox.warning(self, "DAP 烧录", "请先刷新并选择探针。")
-            return
-        if self.host.serial_port or self.host.commissioning_command:
-            QMessageBox.warning(self, "DAP 烧录", "请先停止电机、结束辨识并断开串口。")
+            return False
+        if self.host.commissioning_command or self.host.sync_dialog.busy:
+            QMessageBox.warning(self, "DAP 烧录", "请先结束辨识或参数同步。")
+            return False
+        if self.host.pending_mode_request or any(self.host.mode_started.values()):
+            QMessageBox.warning(self, "DAP 烧录", "请先停止电机并等待停机确认。")
+            return False
+        return True
+
+    def start(self):
+        if not self._can_program():
             return
         try:
             path = Path(self.path.text().strip()).resolve()
@@ -119,21 +134,22 @@ class DapView(QWidget):
             return
         size = sum(len(data) for _, data in segments)
         end = segments[-1][0] + len(segments[-1][1]) - 1
-        info = (f"{path}\n{self.probe.currentText()}\nAT32F456CEU7 · {size:,} 字节\n"
+        info = (f"{path}\n{self.probe.currentText()} · SWD {self.speed.currentText()}\nAT32F456CEU7 · {size:,} 字节\n"
                 f"0x{segments[0][0]:08X} – 0x{end:08X}")
-        choice = QMessageBox.question(self, "确认烧录", info +
+        choice = QMessageBox.question(self, "确认烧录并校验", info +
             "\n\n请确认芯片型号正确、电机已停止且功率输出已关闭。\n"
-            "写入可能覆盖引导程序或参数，校验通过后将复位运行。继续吗？",
+            "写入可能覆盖引导程序或参数。校验通过后将复位运行。继续吗？",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-        if choice == QMessageBox.Yes:
-            self.log.appendPlainText(info)
+        # Serial replies can update the motor state while the dialog is open.
+        if choice == QMessageBox.Yes and self._can_program():
+            self.log.appendPlainText(f"烧录并校验\n{info}")
             self.launch(DapJob((self.probe.currentData(), self.speed.currentData(), segments)))
 
     def launch(self, job):
         self.job = job
         self.controls.setEnabled(False)
         if job.args is not None:
-            self.host.connect_button.setEnabled(False)
+            self.host.begin_dap_programming()
         self.progress.setValue(0)
         job.message.connect(self.log.appendPlainText)
         job.detected.connect(self.populate)
@@ -142,7 +158,9 @@ class DapView(QWidget):
         job.start()
 
     def finish(self):
-        self.job.deleteLater()
+        job = self.job
         self.job = None
         self.controls.setEnabled(True)
-        self.host.connect_button.setEnabled(True)
+        if job.args is not None:
+            self.host.end_dap_programming(job.succeeded)
+        job.deleteLater()

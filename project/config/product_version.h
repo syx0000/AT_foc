@@ -11,9 +11,9 @@
 
 #define FIRMWARE_VERSION_YEAR       2026U
 #define FIRMWARE_VERSION_MONTH        12U
-#define FIRMWARE_VERSION_DAY          20U
-#define FIRMWARE_VERSION_REVISION      1U
-#define FIRMWARE_VERSION_STRING       "2026.12.24.1"
+#define FIRMWARE_VERSION_DAY          27U
+#define FIRMWARE_VERSION_REVISION      3U
+#define FIRMWARE_VERSION_STRING       "2026.12.27.3"
 
 /* 待硬件正式版本确认后替换，禁止根据工程文件名猜测。 */
 #define HARDWARE_VERSION_STRING       "at_foc_hall_v2.0"

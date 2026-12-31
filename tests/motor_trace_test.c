@@ -77,7 +77,32 @@ int main(void)
   hall.positive_count++;tick(80);
   CHECK(trace_ring[1].v[2]==-15000);
   hall.invalid_transition_count++;tick(80);CHECK(!(trace_ring[2].flags & 128));
+  speed_control.state=MOTOR_SPEED_CONTROL_RUNNING;
+  speed_control.target_speed_millirpm=-200000;
+  speed_control.ramped_speed_millirpm=-180000;
+  speed_control.quadrature_current_command_ma=-2000;
+  speed_control.dob_estimate_ma=-3700;
+  speed_control.dob_compensation_ma=-370;
+  speed_control.acceleration_feedforward_ma=90;
+  speed_control.pi_raw_ma=-1800;
+  speed_control.pi_output_ma=-2000;
+  speed_control.current_limit_ma=2000;
+  speed_control.current_limited=true;
+  speed_control.update_count=42;
+  speed_control.dob_valid=true;
+  CHECK(motor_trace_command("logid 25"));
+  CHECK(trace_id==25 && trace_detail==0 && trace_rate==200);
+  motor_trace_command("debug 1");tick(80);
+  const int32_t expected_dob[10]={-200000,-123000,-2000,-1900,-3700,-370,90,-1800,2000,42};
+  CHECK(memcmp(trace_ring[0].v,expected_dob,sizeof(expected_dob))==0);
+  CHECK((trace_ring[0].flags & (512|64|32))==(512|64|32));
+  speed_control.dob_valid=false;tick(80);
+  CHECK(!(trace_ring[1].flags & 512));
+  speed_control.dob_valid=true;
   motor_trace_command("logid 20");
+  motor_trace_command("debug 1");tick(80);
+  CHECK(!(trace_ring[0].flags & 512) && trace_ring[0].v[1]==-180000 &&
+        trace_ring[0].v[4]==-1900 && trace_ring[0].v[7]==-2000);
   motor_trace_command("lograte 333");motor_trace_command("debug 1");
   for(i=0;i<16000;i++){tick(1);motor_trace_poll();}
   CHECK(trace_seq==333 && trace_drops==0);

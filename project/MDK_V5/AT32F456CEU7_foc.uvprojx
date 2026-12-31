@@ -600,6 +600,11 @@
               <FilePath>..\foc\foc_kernel\motor_current_pi.c</FilePath>
             </File>
             <File>
+              <FileName>motor_speed_dob.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\foc\foc_kernel\motor_speed_dob.c</FilePath>
+            </File>
+            <File>
               <FileName>motor_speed_pi.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\foc\foc_kernel\motor_speed_pi.c</FilePath>

@@ -124,6 +124,14 @@ void motor_trace_fast_sample(void)
       f.v[5]=s.proportional_ma; f.v[6]=s.integral_ma;
       f.v[7]=s.pi_output_ma; f.v[8]=s.current_limit_ma;
       f.v[9]=(int32_t)s.update_count;
+    } else if (trace_id==25U) {
+      /* Observer and PI values already use the logical speed-loop direction. */
+      if (s.state==MOTOR_SPEED_CONTROL_RUNNING && speed.valid && s.dob_valid) flags|=512U;
+      f.v[0]=s.target_speed_millirpm; f.v[1]=speed.filtered_speed_millirpm;
+      f.v[2]=s.quadrature_current_command_ma; f.v[3]=c.quadrature_feedback_ma*sign;
+      f.v[4]=s.dob_estimate_ma; f.v[5]=s.dob_compensation_ma;
+      f.v[6]=s.acceleration_feedforward_ma; f.v[7]=s.pi_raw_ma;
+      f.v[8]=s.current_limit_ma; f.v[9]=(int32_t)s.update_count;
     } else {
       f.v[0]=c.quadrature_feedback_ma*sign; f.v[1]=speed.filtered_speed_millirpm;
       poles=motor_parameter_pole_pairs_get();
@@ -208,6 +216,8 @@ static void trace_status(void)
     printf("TRACE fields=ref_ma,feedback_ma,error_ma,p_mv,i_mv,axis_limited_mv,vector_limited_mv,raw_pi_mv,reserved,current_sample_count\r\n");
   else if (trace_id==20U)
     printf("TRACE fields=target_mrpm,ramp_mrpm,feedback_mrpm,iq_cmd_ma,iq_feedback_ma,p_ma,i_ma,pi_limited_ma,limit_ma,speed_update_count\r\n");
+  else if (trace_id==25U)
+    printf("TRACE fields=target_mrpm,feedback_mrpm,iq_cmd_ma,iq_feedback_ma,dob_estimate_ma,dob_compensation_ma,accel_ff_ma,pi_raw_ma,limit_ma,speed_update_count\r\n");
   else if (trace_id==30U)
     printf("TRACE fields=duty_u_0p01pct,duty_v_0p01pct,duty_w_0p01pct,ia_ma,ib_ma,ic_reconstructed_ma,vbus_mv,adc_a_offset_hi_raw_lo,adc_b_offset_hi_raw_lo,current_sample_count\r\n");
   else
@@ -220,7 +230,7 @@ bool motor_trace_command(const char *line)
   if (strcmp(line,"debug 0")==0) {trace_clear();motor_uart_port_trace_flush();printf("OK debug 0\r\n");return true;}
   if (strcmp(line,"debug 1")==0) {trace_clear();trace_enabled=true;trace_status();return true;}
   if (strncmp(line,"logid ",6)==0) {
-    if (!trace_number(line+6,&n) || (n!=10 && n!=20 && n!=30 && n!=40)) goto invalid;
+    if (!trace_number(line+6,&n) || (n!=10 && n!=20 && n!=25 && n!=30 && n!=40)) goto invalid;
     trace_clear(); trace_id=n; trace_detail=0;
     trace_rate=(n==10 || n==30)?500U:200U;
     trace_pos_initialized=false; trace_status(); return true;

@@ -28,7 +28,7 @@ static volatile bool motor_rotor_feedback_override_enabled;
 #if (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_ENCODER)
 /* Speed-loop feedback published once per control window. */
 static volatile struct {
-  uint32_t last_cycles;
+  uint32_t last_cycles, window_cycles;
   int32_t speed_millirpm;
   uint32_t elec_freq_millihz;
   int8_t direction;
@@ -430,6 +430,7 @@ bool motor_rotor_feedback_speed_read(motor_rotor_feedback_t *feedback)
     feedback->mechanical_speed_millirpm = enc_speed.speed_millirpm;
     feedback->electrical_frequency_millihz = enc_speed.elec_freq_millihz;
     feedback->timestamp_cycles = enc_speed.last_cycles;
+    feedback->speed_window_cycles = enc_speed.window_cycles;
     feedback->update_count = enc_speed.update_count;
     feedback->direction = enc_speed.direction;
     feedback->speed_valid = enc_speed.valid &&
@@ -501,6 +502,7 @@ void motor_rotor_feedback_process_speed(void)
   enc_speed.speed_millirpm = (int32_t)speed;
   enc_speed.direction = (delta > 0) - (delta < 0);
   enc_speed.last_cycles = enc.timestamp_cycles;
+  enc_speed.window_cycles = enc.timestamp_cycles - enc_history[enc_oldest].cycles;
   enc_speed.update_count++;
   enc_speed.valid = true;
   __set_PRIMASK(primask);

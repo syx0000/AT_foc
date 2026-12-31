@@ -24,7 +24,6 @@
 #define MOTOR_PARAMETER_FLUX_LINKAGE_UWB_MAX    1000000U
 #define MOTOR_PARAMETER_CURRENT_BANDWIDTH_HZ_MAX   2000U
 #define MOTOR_PARAMETER_HALL_DELAY_US_MAX           1000U
-#define MOTOR_PARAMETER_SPEED_ACCELERATION_MAX   100000U
 
 static volatile motor_parameter_t motor_parameter_active;
 static motor_parameter_t motor_parameter_candidate;
@@ -286,7 +285,7 @@ bool motor_parameter_validate(const motor_parameter_t *parameter)
     (parameter->speed_maximum_rpm < (uint32_t)MOTOR_SPEED_OVERSPEED_RPM) &&
     (parameter->speed_acceleration_rpm_per_s > 0U) &&
     (parameter->speed_acceleration_rpm_per_s <=
-     MOTOR_PARAMETER_SPEED_ACCELERATION_MAX) &&
+     MOTOR_PARAMETER_SPEED_RAMP_MAX_RPM_PER_S) &&
     (parameter->speed_current_limit_ma > 0U) &&
     (parameter->speed_current_limit_ma <=
      (uint32_t)MOTOR_SPEED_CONTROL_CURRENT_LIMIT_MA) &&

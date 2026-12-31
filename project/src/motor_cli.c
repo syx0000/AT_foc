@@ -579,7 +579,7 @@ static void motor_cli_command_execute(char *line)
   {
     printf("OK commands:\r\n");
     printf("  help | version | status | reset\r\n");
-    printf("  debug <0|1> | logid [10|20|30|40] | lograte <1..500> | logdetail <0|1|2> | logcapture [1..128]\r\n");
+    printf("  debug <0|1> | logid [10|20|25|30|40] | lograte <1..500> | logdetail <0|1|2> | logcapture [1..128]\r\n");
     printf("  fault | fault clear | log level <0..4>\r\n");
     printf("  motor stop | motor direction [normal|reverse]\r\n");
     printf("  open start|set <vd_mv> <vq_mv> <freq_mhz> <accel_mhz_s>\r\n");
@@ -592,11 +592,13 @@ static void motor_cli_command_execute(char *line)
     printf("  motor commissioning status|abort|diff|accept|discard|save\r\n");
     printf("  calibrate current_offset\r\n");
     printf("  identify resistance|inductance|flux | calculate current_pi|speed_pi\r\n");
+    printf("  calculate speed_pi uses candidate speed_pi_bandwidth_hz, inertia and flux\r\n");
 #if (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_HALL)
     printf("  calibrate hall sequence|angle|offset\r\n");
 #else
     printf("  encoder | encoder test | encoder align [vd_mv] | encoder zero\r\n");
     printf("  identify inertia\r\n");
+    printf("  logid 25: speed PI, acceleration feedforward and DOB (gain in permille, 0=observe)\r\n");
 #endif
   }
   else if (strcmp(line, "version") == 0)

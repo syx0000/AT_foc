@@ -48,6 +48,8 @@ typedef struct
   int32_t quadrature_current_command_ma; /**< 速度PI输出的逻辑Iq指令，单位mA。 */
   int32_t proportional_ma, integral_ma, pi_output_ma, current_limit_ma;
   int32_t acceleration_feedforward_ma;
+  int32_t pi_raw_ma, dob_estimate_ma, dob_compensation_ma;
+  bool dob_valid;
   bool current_limited;
   uint32_t update_count;
 } motor_speed_control_status_t;
@@ -117,10 +119,10 @@ bool motor_speed_control_status_read(motor_speed_control_status_t *status);
 int32_t motor_speed_control_maximum_rpm_get(void);
 
 /**
- * @brief 运行时设置速度环Iq输出限幅（CAN 0x14指令）。
- * @param limit_ma 限幅值，单位mA；超过MOTOR_SPEED_CONTROL_CURRENT_LIMIT_MA时按该值执行。
+ * @brief 运行时设置速度环 Iq 峰值限幅。CAN 0x14 的 RMS 换算在接收端完成。
+ * @param limit_ma 峰值 mA，受活动 speed_current_limit_ma 和编译上限约束。
  * @return limit_ma大于或等于0时返回true；0立即撤销速度模式的Iq指令。
- * @details 仅修改RAM，不写Flash；参数重载或复位后恢复编译默认值。
+ * @details 仅修改 RAM，重载活动参数时保留该请求，复位后清除。
  */
 bool motor_speed_control_current_limit_set(int32_t limit_ma);
 

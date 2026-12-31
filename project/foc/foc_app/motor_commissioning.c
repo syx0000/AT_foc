@@ -983,7 +983,7 @@ static bool commissioning_speed_pi_run(void)
   const double inertia = candidate.speed_inertia_nkg_m2 / 1000000000.0;
   const double torque_constant = 1.5 * candidate.pole_pairs *
     (candidate.flux_linkage_uwb / 1000000.0);
-  const double omega = two_pi * MOTOR_SPEED_PI_TUNING_BANDWIDTH_HZ;
+  const double omega = two_pi * candidate.speed_pi_bandwidth_hz;
   const double kp_q20 = inertia * omega / torque_constant * (two_pi / 60.0) * 1048576.0;
   /* Flash Ki keeps the 1 ms parameter convention; the ADC speed loop scales it. */
   const double ki_q20 = kp_q20 * omega /
@@ -1004,7 +1004,7 @@ static bool commissioning_speed_pi_run(void)
   }
   LOGI("Commissioning speed PI: PASS kp_q20=%ld ki_q20=%ld bandwidth_hz=%u candidate=1\r\n",
     (long)candidate.speed_kp_q20, (long)candidate.speed_ki_q20,
-    (unsigned int)MOTOR_SPEED_PI_TUNING_BANDWIDTH_HZ);
+    (unsigned int)candidate.speed_pi_bandwidth_hz);
   return true;
 }
 

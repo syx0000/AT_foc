@@ -19,6 +19,8 @@
 #include "motor_speed_pi.h"
 
 #if (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_ENCODER)
+#include "motor_speed_dob.h"
+#include "motor_timebase.h"
 #define MOTOR_SPEED_PROCESS_HZ (MOTOR_PWM_FREQUENCY_HZ / MOTOR_SPEED_ENCODER_DIVIDER)
 #if (MOTOR_PWM_FREQUENCY_HZ % MOTOR_SPEED_ENCODER_DIVIDER != 0U) || \
     (MOTOR_SPEED_PROCESS_HZ % MOTOR_SPEED_LOOP_FREQUENCY_HZ != 0U)
@@ -30,13 +32,16 @@
 #define MOTOR_SPEED_STABLE_TICKS (MOTOR_SPEED_PROCESS_HZ / 10U)
 
 #if (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_ENCODER)
+static motor_speed_dob_t motor_speed_dob;
+static uint32_t motor_speed_dob_center_cycles, motor_speed_dob_end_cycles;
 static int32_t motor_speed_acceleration_coefficient_q20;
 static int64_t motor_speed_acceleration_delta_q16;
 static uint16_t motor_speed_feedforward_gain_q15;
 
-static void motor_speed_feedforward_prepare(const motor_parameter_t *parameter)
+static void motor_speed_model_prepare(const motor_parameter_t *parameter)
 {
   motor_speed_acceleration_coefficient_q20 = 0;
+  motor_speed_dob = (motor_speed_dob_t){0};
   if (parameter->speed_inertia_nkg_m2 == 0U ||
       parameter->flux_linkage_uwb == 0U || parameter->pole_pairs == 0U)
     return;
@@ -49,10 +54,45 @@ static void motor_speed_feedforward_prepare(const motor_parameter_t *parameter)
     inertia * 1048576.0 / (1.5 * parameter->pole_pairs * flux);
   if (coefficient >= 0.5 && coefficient <= INT32_MAX - 0.5)
     motor_speed_acceleration_coefficient_q20 = (int32_t)(coefficient + 0.5);
+  motor_speed_dob_init(&motor_speed_dob, motor_speed_acceleration_coefficient_q20,
+    MOTOR_SPEED_PROCESS_HZ, parameter->speed_dob_bandwidth_hz,
+    parameter->speed_dob_gain_permille, parameter->speed_dob_limit_ma);
+}
+
+static int32_t motor_speed_disturbance_step(const motor_speed_feedback_t *speed,
+                                            int32_t total_limit, int32_t sign)
+{
+  const uint32_t end = speed->timestamp_cycles;
+  const uint32_t center = end - speed->window_cycles / 2U;
+  const uint32_t age_us = motor_timebase_cycles_to_us(motor_timebase_cycles_elapsed(end));
+  if (total_limit == 0 || age_us > 1000U || motor_speed_dob.coefficient_q20 == 0)
+  {
+    motor_speed_dob_reset(&motor_speed_dob);
+    return 0;
+  }
+  if (motor_speed_dob.primed && end == motor_speed_dob_end_cycles)
+    return motor_speed_dob.compensation_ma;
+
+  /* Encoder timestamps mark request time, ahead of the corresponding ADC. */
+  const uint32_t lag_us = age_us > MOTOR_ENCODER_SAMPLE_LEAD_US ?
+    age_us - MOTOR_ENCODER_SAMPLE_LEAD_US : 0U;
+  int32_t mean_ma;
+  if (!motor_current_control_iq_mean_read(motor_timebase_cycles_to_us(speed->window_cycles),
+                                         lag_us, &mean_ma))
+  {
+    motor_speed_dob_reset(&motor_speed_dob);
+    return 0;
+  }
+  const uint32_t dt_us = motor_timebase_cycles_to_us(center - motor_speed_dob_center_cycles);
+  motor_speed_dob_center_cycles = center;
+  motor_speed_dob_end_cycles = end;
+  return motor_speed_dob_step(&motor_speed_dob, speed->filtered_speed_millirpm,
+                              sign * mean_ma, dt_us);
 }
 
 static void motor_speed_feedforward_reset(void)
 {
+  motor_speed_dob_reset(&motor_speed_dob);
   motor_speed_acceleration_delta_q16 = 0;
   motor_speed_feedforward_gain_q15 = 0U;
 }
@@ -81,8 +121,19 @@ static int32_t motor_speed_feedforward_step(int32_t reference_delta_mrpm)
 
 static motor_speed_control_config_t motor_speed_control_config;
 static motor_speed_pi_t motor_speed_controller;
+/* Keep a lower (including zero) live CAN request across PI/DOB reloads. */
+static int32_t motor_speed_can_limit_ma = MOTOR_SPEED_CONTROL_CURRENT_LIMIT_MA;
 static motor_ramp_t motor_speed_ramp;
 static volatile motor_speed_control_status_t motor_speed_control_status;
+static void motor_speed_terms_clear(void)
+{
+  motor_speed_control_status.acceleration_feedforward_ma = 0;
+  motor_speed_control_status.dob_valid = false;
+  motor_speed_control_status.dob_estimate_ma = 0;
+  motor_speed_control_status.dob_compensation_ma = 0;
+  motor_speed_control_status.pi_raw_ma = 0;
+}
+
 static int32_t motor_speed_control_pi_target_ma;
 static int8_t motor_speed_run_direction;
 static uint32_t motor_speed_reverse_zero_ticks;
@@ -104,7 +155,10 @@ static void motor_speed_control_fault_set(
   motor_speed_control_fault_t fault)
 {
   motor_speed_control_status.fault = fault;
-  motor_speed_control_status.acceleration_feedforward_ma = 0;
+#if (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_ENCODER)
+  motor_speed_feedforward_reset();
+#endif
+  motor_speed_terms_clear();
   motor_speed_control_status.state = MOTOR_SPEED_CONTROL_FAULT;
   motor_current_control_stop();
 }
@@ -137,9 +191,10 @@ void motor_speed_control_init(void)
 {
   motor_parameter_t parameter;
 
+  motor_speed_can_limit_ma = MOTOR_SPEED_CONTROL_CURRENT_LIMIT_MA;
   (void)motor_parameter_active_read(&parameter);
 #if (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_ENCODER)
-  motor_speed_feedforward_prepare(&parameter);
+  motor_speed_model_prepare(&parameter);
   motor_speed_feedforward_reset();
 #endif
   motor_speed_control_config.proportional_gain_q20 = parameter.speed_kp_q20;
@@ -165,6 +220,7 @@ void motor_speed_control_init(void)
   motor_speed_control_status.feedback_speed_millirpm = 0;
   motor_speed_control_status.quadrature_current_command_ma = 0;
   motor_speed_control_status.update_count = 0U;
+  motor_speed_terms_clear();
   motor_speed_control_pi_target_ma = 0;
 }
 
@@ -182,7 +238,7 @@ bool motor_speed_control_parameter_reload(void)
   config.current_limit_ma = (int32_t)parameter.speed_current_limit_ma;
   if (!motor_speed_control_config_set(&config)) return false;
 #if (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_ENCODER)
-  motor_speed_feedforward_prepare(&parameter);
+  motor_speed_model_prepare(&parameter);
   motor_speed_feedforward_reset();
 #endif
   return true;
@@ -212,6 +268,8 @@ static bool motor_speed_control_config_set(
     config->proportional_gain_q20,
     config->integral_gain_q20,
     config->current_limit_ma);
+  if (motor_speed_can_limit_ma < config->current_limit_ma)
+    motor_speed_controller.output_limit_ma = motor_speed_can_limit_ma;
   (void)motor_ramp_init(&motor_speed_ramp, 0, 0,
                         config->acceleration_rpm_per_s * 1000U);
   return true;
@@ -230,9 +288,9 @@ static bool motor_speed_control_start_locked(int32_t target_speed_millirpm,
       (current_control.state != MOTOR_CURRENT_CONTROL_RUNNING) ||
       (!motor_speed_feedback_read(&speed_feedback)) ||
       (initial_quadrature_current_ma >
-       motor_speed_control_config.current_limit_ma) ||
+       motor_speed_controller.output_limit_ma) ||
       (initial_quadrature_current_ma <
-       -motor_speed_control_config.current_limit_ma))
+       -motor_speed_controller.output_limit_ma))
   {
     return false;
   }
@@ -260,7 +318,7 @@ static bool motor_speed_control_start_locked(int32_t target_speed_millirpm,
 #if (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_ENCODER)
   motor_speed_feedforward_reset();
 #endif
-  motor_speed_control_status.acceleration_feedforward_ma = 0;
+  motor_speed_terms_clear();
   motor_speed_startup_slew_active = true;
 #if (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_HALL)
   motor_speed_hall_feedback_established = speed_feedback.valid;
@@ -336,7 +394,7 @@ void motor_speed_control_stop(void)
 #if (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_ENCODER)
   motor_speed_feedforward_reset();
 #endif
-  motor_speed_control_status.acceleration_feedforward_ma = 0;
+  motor_speed_terms_clear();
   (void)motor_ramp_init(&motor_speed_ramp, 0, 0,
     motor_speed_control_config.acceleration_rpm_per_s * 1000U);
   motor_speed_control_status.state = MOTOR_SPEED_CONTROL_STOPPED;
@@ -408,8 +466,25 @@ void motor_speed_control_process(void)
 #if (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_ENCODER)
     motor_speed_reverse_zero_ticks = 0U;
     motor_speed_startup_stable_ticks = 0U;
+    /* The legacy invalid-speed path holds the previous command. Remove
+     * any additive DOB torque without increasing or reversing the hold. */
+    const int32_t last = motor_speed_control_status.quadrature_current_command_ma;
+    const int32_t extra = motor_speed_control_status.dob_compensation_ma;
+    if ((int64_t)last * extra > 0)
+    {
+      const int32_t hold = motor_speed_control_abs(extra) < motor_speed_control_abs(last) ?
+        last - extra : 0;
+      current_command.quadrature_reference_ma = hold *
+        motor_direction_sign_get(motor_parameter_direction_inverted_get());
+      if (!motor_current_control_command_set(&current_command))
+      {
+        motor_speed_control_fault_set(MOTOR_SPEED_CONTROL_FAULT_COMMAND);
+        return;
+      }
+      motor_speed_control_status.quadrature_current_command_ma = hold;
+    }
     motor_speed_feedforward_reset();
-    motor_speed_control_status.acceleration_feedforward_ma = 0;
+    motor_speed_terms_clear();
     return;
 #else
     if (motor_speed_hall_feedback_established &&
@@ -496,8 +571,8 @@ void motor_speed_control_process(void)
     &motor_speed_ramp, MOTOR_SPEED_PROCESS_HZ);
 #if (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_ENCODER)
   const int32_t error = ramped_speed_millirpm - speed_feedback.filtered_speed_millirpm;
-  const int64_t physical_error = (int64_t)error *
-    motor_direction_sign_get(motor_parameter_direction_inverted_get());
+  const int32_t sign = motor_direction_sign_get(motor_parameter_direction_inverted_get());
+  const int64_t physical_error = (int64_t)error * sign;
   const bool inhibit = (physical_error > 0 && (voltage_block & MOTOR_CURRENT_VOLTAGE_BLOCK_POSITIVE)) ||
                        (physical_error < 0 && (voltage_block & MOTOR_CURRENT_VOLTAGE_BLOCK_NEGATIVE));
   const int32_t raw_iq_ma = motor_speed_pi_step_raw(&motor_speed_controller,
@@ -505,7 +580,8 @@ void motor_speed_control_process(void)
     MOTOR_SPEED_PROCESS_HZ / MOTOR_SPEED_LOOP_FREQUENCY_HZ, inhibit);
   /* Share the available Iq between PI and feedforward, including opposing signs. */
   feedforward_ma = motor_speed_feedforward_step(ramped_speed_millirpm - previous_reference_mrpm);
-  requested_iq_ma = (int64_t)raw_iq_ma + feedforward_ma;
+  const int32_t dob_ma = motor_speed_disturbance_step(&speed_feedback, total_limit, sign);
+  requested_iq_ma = (int64_t)raw_iq_ma + feedforward_ma + dob_ma;
   if (requested_iq_ma > total_limit)
     motor_speed_control_pi_target_ma = total_limit;
   else if (requested_iq_ma < -total_limit)
@@ -598,6 +674,10 @@ void motor_speed_control_process(void)
     motor_speed_control_status.current_limited =
       motor_speed_control_abs(motor_speed_control_pi_target_ma) >= total_limit;
 #if (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_ENCODER)
+    motor_speed_control_status.pi_raw_ma = raw_iq_ma;
+    motor_speed_control_status.dob_valid = motor_speed_dob.valid;
+    motor_speed_control_status.dob_estimate_ma = motor_speed_dob.estimate_ma;
+    motor_speed_control_status.dob_compensation_ma = dob_ma;
     motor_speed_control_status.acceleration_feedforward_ma = feedforward_ma;
     motor_speed_control_status.current_limited |= iq_limited ||
       quadrature_current_ma != motor_speed_control_pi_target_ma;
@@ -641,22 +721,31 @@ bool motor_speed_control_current_limit_set(int32_t limit_ma)
   /* The speed ISR and foreground share the current limit and state. */
   primask = __get_PRIMASK();
   __disable_irq();
+  motor_speed_can_limit_ma = limit_ma;
+  /* A CAN request may reduce the active ceiling, never replace it. */
+  if (limit_ma > motor_speed_control_config.current_limit_ma)
+    limit_ma = motor_speed_control_config.current_limit_ma;
   if ((motor_speed_control_status.state == MOTOR_SPEED_CONTROL_RUNNING) &&
-      (limit_ma > motor_speed_control_config.current_limit_ma))
+      (limit_ma > motor_speed_controller.output_limit_ma))
   {
     motor_speed_startup_slew_active = true;
     motor_speed_startup_stable_ticks = 0U;
     motor_speed_slew_remainder = 0U;
   }
-  motor_speed_control_config.current_limit_ma = limit_ma;
   motor_speed_controller.output_limit_ma = limit_ma;
+  motor_speed_control_status.current_limit_ma = limit_ma;
 #if (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_HALL)
   if (motor_speed_controller.integral_ma > limit_ma)
     motor_speed_controller.integral_ma = limit_ma;
   else if (motor_speed_controller.integral_ma < -limit_ma)
     motor_speed_controller.integral_ma = -limit_ma;
 #else
-  if (limit_ma == 0) motor_speed_pi_reset(&motor_speed_controller);
+  if (limit_ma == 0)
+  {
+    motor_speed_pi_reset(&motor_speed_controller);
+    motor_speed_feedforward_reset();
+    motor_speed_terms_clear();
+  }
 #endif
   if (motor_speed_controller.output_ma > limit_ma)
     motor_speed_controller.output_ma = limit_ma;

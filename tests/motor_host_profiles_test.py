@@ -4,6 +4,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import sys
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools" / "motor_host"))
 from PySide6.QtWidgets import QApplication
@@ -50,13 +51,59 @@ class ProfilesTest(unittest.TestCase):
         self.assertEqual(self.button("identify resistance").property("command"), "identify resistance")
         self.assertTrue(w.open_accel.isEnabled())
 
+    def test_rs485_tuning_fields_follow_readback_and_range_checks(self):
+        w = self.window
+        w.process_replies("OK fw=old sensor=rs485\r\nOK params active\r\n"
+                          "speed_inertia_nkg_m2=200000\r\nhall_angle=0/0/0/0/0/0\r\n")
+        self.assertEqual(w.trace_view.group.findData(25), -1)
+        self.assertEqual(w.parameter_name.findText("speed_dob_gain_permille"), -1)
+        w.process_replies("OK params active\r\nspeed_pi_bandwidth_hz=8\r\nspeed_dob_gain_per")
+        w.process_replies("mille=0\r\nspeed_dob_bandwidth_hz=20\r\nspeed_dob_limit_ma=1000\r\n"
+                          "hall_angle=0/0/0/0/0/0\r\n")
+        self.assertGreaterEqual(w.trace_view.group.findData(25), 0)
+        for name, value in (("speed_pi_bandwidth_hz", "8"), ("speed_dob_bandwidth_hz", "20"),
+                            ("speed_dob_limit_ma", "1000"), ("speed_dob_gain_permille", "0")):
+            w.parameter_name.setCurrentText(name)
+            self.assertEqual(w.parameter_active_value.text(), value)
+        with patch.object(w, "send_command") as send, patch("motor_host.QMessageBox.warning") as warn:
+            w.parameter_value.setText("501")
+            w.send_parameter()
+            warn.assert_called_once()
+            send.assert_not_called()
+            w.parameter_value.setText("100")
+            w.send_parameter()
+            send.assert_called_once_with("motor param set speed_dob_gain_permille 100")
+        w.trace_view.group.setCurrentIndex(w.trace_view.group.findData(25))
+        w.process_replies("OK fw=new sensor=hall\r\n")
+        self.assertEqual(w.trace_view.group.findData(25), -1)
+        self.assertEqual(w.parameter_name.findText("speed_dob_gain_permille"), -1)
+
+    def test_speed_ramp_ranges(self):
+        w = self.window
+        w.apply_firmware_profile("rs485")
+        for name, default in (("speed_acceleration_rpm_per_s", "200000"),
+                              ("speed_deceleration_rpm_per_s", "90000")):
+            w.parameter_name.setCurrentText(name)
+            self.assertIn(default, w.parameter_value.toolTip())
+            with patch.object(w, "send_command") as send, patch("motor_host.QMessageBox.warning") as warn:
+                w.parameter_value.setText("1000001")
+                w.send_parameter()
+                warn.assert_called_once()
+                send.assert_not_called()
+                w.parameter_value.setText("1000000")
+                w.send_parameter()
+                send.assert_called_once_with(f"motor param set {name} 1000000")
+
     def test_native_readback_and_busy_release(self):
         w = self.window
         w.apply_firmware_profile("demo")
         w.parse_active_parameters("OK params active demo_id_kp=6047 demo_id_kp_shift=12 hall_angle=5/1/3/2/6/4")
         self.assertEqual(w.active_values["demo_id_kp"], "6047")
         self.assertEqual(w.active_values["demo_id_kp_shift"], "12")
-        w.set_commissioning_busy(True)
+        # Exercise the normal send path so the busy state has a pending command.
+        with patch.object(w, "serial_port") as port:
+            self.assertTrue(w.send_command("identify winding"))
+            port.write.assert_called_once_with(b"identify winding\r\n")
         self.assertFalse(self.button("identify resistance").isEnabled())
         w.process_replies("ERR commissioning rejected_")
         w.process_replies("or_failed\r\n")

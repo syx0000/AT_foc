@@ -34,6 +34,32 @@ static int32_t motor_current_control_voltage_limit_mv;
 static uint32_t motor_current_control_sample_settle_cycles;
 static uint32_t motor_current_control_hall_invalid_cycles;
 static volatile uint8_t motor_current_control_voltage_block;
+
+#if (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_ENCODER)
+/* Unsigned prefix sums wrap by design. A difference spans at most 127
+ * 16-kHz samples, so the signed window sum always fits in int32_t. */
+#define IQ_HISTORY_SIZE 128U
+static volatile uint32_t iq_history[IQ_HISTORY_SIZE];
+static volatile uint32_t iq_history_head, iq_history_count;
+
+bool motor_current_control_iq_mean_read(uint32_t window_us, uint32_t lag_us, int32_t *mean_ma)
+{
+  if (window_us > 6000U || lag_us > 1000U || mean_ma == NULL) return false;
+  const uint32_t n = (window_us * MOTOR_PWM_FREQUENCY_HZ + 500000U) / 1000000U;
+  const uint32_t lag = (lag_us * MOTOR_PWM_FREQUENCY_HZ + 500000U) / 1000000U;
+  if (n == 0U) return false;
+  const uint32_t primask = __get_PRIMASK();
+  __disable_irq();
+  const bool ready = iq_history_count >= n + lag;
+  const uint32_t end = iq_history_head - lag;
+  const uint32_t sum = iq_history[end % IQ_HISTORY_SIZE] -
+                       iq_history[(end - n) % IQ_HISTORY_SIZE];
+  __set_PRIMASK(primask);
+  if (!ready) return false;
+  *mean_ma = (int32_t)sum / (int32_t)n;
+  return true;
+}
+#endif
 static int32_t motor_current_control_start_direct_mv;
 static int32_t motor_current_control_start_quadrature_mv;
 
@@ -286,6 +312,9 @@ static bool motor_current_control_prepare(
      settled ADC frame.  Publish the new seed command here so a restart cannot
      ramp from the previous run's quadrature-current reference. */
   motor_current_control_status.command = *command;
+#if (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_ENCODER)
+  iq_history_count = 0U;
+#endif
   motor_current_control_status.fault = MOTOR_CURRENT_CONTROL_FAULT_NONE;
   motor_current_control_status.sample_count = 0U;
   motor_current_control_sample_settle_cycles = 0U;
@@ -488,6 +517,10 @@ void motor_current_control_fast_process(void)
       motor_rotor_feedback_foc_angle(&rotor_feedback, true), NULL);
     return;
   }
+#if (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_ENCODER)
+  const uint32_t previous_count = iq_history_count;
+  iq_history_count = 0U; /* Any missing dq sample breaks the window. */
+#endif
   if (!motor_current_sample_control_read(&current))
     motor_current_control_status.fault = MOTOR_CURRENT_CONTROL_FAULT_SAMPLE;
   else if (!motor_rotor_feedback_current_read(&rotor_feedback))
@@ -524,7 +557,6 @@ void motor_current_control_fast_process(void)
       dq = motor_foc_park_q15(alpha_beta, sample_angle);
       direct_ma = motor_current_control_q15_to_ma(dq.direct_q15);
       quadrature_ma = motor_current_control_q15_to_ma(dq.quadrature_q15);
-      const motor_current_control_command_t command = motor_current_control_command;
       const motor_current_control_command_t reference = motor_current_control_reference.reference;
       direct_mv = motor_current_pi_axis_process(&motor_current_control_d_pi,
         reference.direct_reference_ma, direct_ma);
@@ -571,6 +603,12 @@ void motor_current_control_fast_process(void)
       motor_current_control_status.electrical_frequency_millihz =
         rotor_feedback.electrical_frequency_millihz;
       motor_current_control_status.voltage_limited = limited;
+#if (MOTOR_POS_SENSOR_TYPE == MOTOR_POS_SENSOR_ENCODER)
+      const uint32_t next = (iq_history_head + 1U) % IQ_HISTORY_SIZE;
+      iq_history[next] = iq_history[iq_history_head] + (uint32_t)quadrature_ma;
+      iq_history_head = next;
+      iq_history_count = previous_count < IQ_HISTORY_SIZE - 1U ? previous_count + 1U : previous_count;
+#endif
       motor_current_control_status.sample_count++;
       return;
     }

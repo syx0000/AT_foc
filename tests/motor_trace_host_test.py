@@ -87,6 +87,31 @@ class TraceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 Frame.parse(bad)
 
+    def test_dob_estimate_validity_and_signed_current_channels(self):
+        view = self.view
+        view.set_firmware('rs485')
+        view.consume('OK logid=25 detail=0 rate=200 enabled=1\r\n')
+        self.assertEqual(view.group.currentData(), 25)
+        self.assertFalse(view.capture_button.isEnabled())
+        self.assertFalse(view.detail.isEnabled())
+        packet = '@T,25,0,0,100,0,549,0,1002000,980000,12000,11000,-4200,-420,310,12110,63000,11\r\n'
+        view.consume(packet[:26])
+        view.consume(packet[26:] + wire(logid=25, seq=1, us=5100, flags=0))
+        view.redraw()
+        series = {index: line for line, index, *_ in view.series}
+        self.assertEqual(len(series), 9)
+        self.assertEqual(series[1].count(), 1)
+        self.assertEqual(series[3].count(), 1)
+        self.assertEqual(series[4].count(), 1)
+        self.assertEqual(series[5].count(), 2)
+        self.assertAlmostEqual(series[1].at(0).y(), 980.)
+        self.assertAlmostEqual(series[4].at(0).y(), -4.2)
+        self.assertAlmostEqual(series[5].at(0).y(), -.42)
+        self.assertIn('DOB有效=False', view.status.text())
+        self.assertEqual(view.rows[0][1].values[9], 11)
+        with self.assertRaises(ValueError):
+            Frame.parse(wire(logid=25, detail=1))
+
     def test_timestamp_wrap_and_plots(self):
         for logid in (10, 20, 30, 40):
             self.view.consume(wire(logid=logid, us=0xfffffff0))
