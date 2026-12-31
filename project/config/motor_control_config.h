@@ -51,8 +51,8 @@
 #define MOTOR_BUS_OVERVOLTAGE_0P1V                600U
 
 /* MOS NTC保护：达到停机温度锁存故障，降至恢复温度后允许手动清除。 */
-#define MOTOR_MOS_OVERTEMPERATURE_C                 90
-#define MOTOR_MOS_TEMPERATURE_RECOVERY_C             80
+#define MOTOR_MOS_OVERTEMPERATURE_C                110
+#define MOTOR_MOS_TEMPERATURE_RECOVERY_C            100
 #if (MOTOR_MOS_TEMPERATURE_RECOVERY_C >= MOTOR_MOS_OVERTEMPERATURE_C)
 #error "MOS recovery temperature must be below trip temperature"
 #endif
@@ -73,9 +73,9 @@
 /* Hall 偏移与上面的六状态表、RS485 编码器零位独立。 */
 #define MOTOR_HALL_ROTOR_ANGLE_OFFSET_U16          65509U
 /* Residual Park delay. Saved hall_delay_us overrides the default. */
-#define MOTOR_HALL_DYNAMIC_COMPENSATION_DELAY_US      75U
+#define MOTOR_HALL_DYNAMIC_COMPENSATION_DELAY_US      10U
 #define MOTOR_HALL_VOLTAGE_ADVANCE_Q16            32768L /* 0.5 PWM period */
-#define MOTOR_HALL_DYNAMIC_COMPENSATION_MAXIMUM_U16 5461U /* 30度电角 */
+#define MOTOR_HALL_DYNAMIC_COMPENSATION_MAXIMUM_U16  910U /* 5度电角 */
 #define MOTOR_HALL_SIGNAL_TIMEOUT_MS               1000U
 /* 外推含延迟补偿不超过标定扇区。超过预计周期的 1.5 倍后向中心回退。 */
 #define MOTOR_HALL_CENTER_SLEW_U16                    18U /* 约 0.1°电角 / PWM */

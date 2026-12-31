@@ -10,6 +10,7 @@
 #include <string.h>
 #include "at32f45x.h"
 #include "motor_cli.h"
+#include "motor_slow_sensor.h"
 #include "motor_control_config.h"
 #include "motor_commissioning.h"
 #include "motor_hall_angle_estimator.h"
@@ -578,7 +579,7 @@ static void motor_cli_command_execute(char *line)
   if (strcmp(line, "help") == 0)
   {
     printf("OK commands:\r\n");
-    printf("  help | version | status | reset\r\n");
+    printf("  help | version | status | temp | reset\r\n");
     printf("  debug <0|1> | logid [10|20|25|30|40] | lograte <1..500> | logdetail <0|1|2> | logcapture [1..128]\r\n");
     printf("  fault | fault clear | log level <0..4>\r\n");
     printf("  motor stop | motor direction [normal|reverse]\r\n");
@@ -730,6 +731,19 @@ static void motor_cli_command_execute(char *line)
   else if (motor_trace_command(line))
   {
     /* Trace command processed. */
+  }
+  else if (strcmp(line, "temp") == 0)
+  {
+    motor_slow_sensor_state_t sensor;
+    if (!motor_slow_sensor_state_read(&sensor))
+      printf("ERR no_adc_sample\r\n");
+    else
+      printf("OK mos_raw=%u mos_c=%d mos_valid=%u motor_raw=%u motor_c=%d motor_valid=%u bus_0p1v=%u sample=%lu\r\n",
+             (unsigned int)sensor.mos_raw, (int)sensor.mos_temperature_c,
+             (unsigned int)sensor.mos_temperature_valid,
+             (unsigned int)sensor.motor_raw, (int)sensor.motor_temperature_c,
+             (unsigned int)sensor.motor_temperature_valid,
+             (unsigned int)sensor.bus_voltage_0p1v, (unsigned long)sensor.sample_count);
   }
   else if (strcmp(line, "status") == 0)
   {

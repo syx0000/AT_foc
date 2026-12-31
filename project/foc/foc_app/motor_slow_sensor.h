@@ -20,6 +20,8 @@ typedef struct
   bool motor_temperature_valid; /**< 电机NTC输入及换算有效。 */
   bool mos_temperature_valid; /**< MOS NTC输入及换算有效。 */
   uint32_t sample_count; /**< 最近处理的慢速ADC样本序号。 */
+  uint16_t mos_raw;
+  uint16_t motor_raw;
 } motor_slow_sensor_state_t;
 
 /**

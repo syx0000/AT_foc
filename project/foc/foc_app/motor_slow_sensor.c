@@ -95,6 +95,8 @@ void motor_slow_sensor_init(void)
   motor_slow_sensor_state.motor_temperature_valid = false;
   motor_slow_sensor_state.mos_temperature_valid = false;
   motor_slow_sensor_state.sample_count = 0U;
+  motor_slow_sensor_state.mos_raw = 0U;
+  motor_slow_sensor_state.motor_raw = 0U;
 }
 
 bool motor_slow_sensor_process(void)
@@ -122,6 +124,8 @@ bool motor_slow_sensor_process(void)
       mos_ntc_adc_table,
       sizeof(mos_ntc_adc_table) / sizeof(mos_ntc_adc_table[0]),
       -40, &motor_slow_sensor_state.mos_temperature_c);
+  motor_slow_sensor_state.mos_raw = adc_sample.mos_temperature_raw;
+  motor_slow_sensor_state.motor_raw = adc_sample.motor_temperature_raw;
   motor_slow_sensor_state.sample_count = adc_sample.sample_count;
 
   return true;

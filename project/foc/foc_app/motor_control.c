@@ -119,8 +119,9 @@ static bool motor_control_mos_temperature_check(void)
   }
   if (sensor.mos_temperature_c >= MOTOR_MOS_OVERTEMPERATURE_C)
   {
-    LOGE("MOS overtemperature: temperature=%d C\r\n",
-         (int)sensor.mos_temperature_c);
+    LOGE("MOS overtemperature: temperature=%d C mos_raw=%u motor_raw=%u sample=%lu\r\n",
+         (int)sensor.mos_temperature_c, (unsigned int)sensor.mos_raw,
+         (unsigned int)sensor.motor_raw, (unsigned long)sensor.sample_count);
     motor_control_fault_set(MOTOR_FAULT_MOS_OVERTEMPERATURE);
     return false;
   }
